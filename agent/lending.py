@@ -160,12 +160,14 @@ def redeem(conn: sqlite3.Connection, code: str, key: str) -> dict[str, str]:
     row = _row(conn, "redeem_hash", _hash(code))
     if not _live(row, now):
         raise GrantRefused("code does not stand for a live grant")
+    # The write re-checks what the read saw: a revoke landing in between wins.
     took = conn.execute(
-        "UPDATE grants SET redeemed = 1 WHERE grant_id = ? AND redeemed = 0", (row["grant_id"],)
+        "UPDATE grants SET redeemed = 1 WHERE grant_id = ? AND redeemed = 0 AND revoked_at IS NULL AND epoch = ?",
+        (row["grant_id"], row["epoch"]),
     ).rowcount
     conn.commit()
     if took != 1:
-        raise GrantRefused("code already redeemed")
+        raise GrantRefused("code already redeemed or revoked")
     ttl = int(OPERATIONAL_CONSTRAINTS["borrower_token_ttl_seconds"])
     exp = min(now + timedelta(seconds=ttl), datetime.fromisoformat(row["expires_at"]))
     token = lending_tokens.encode(
