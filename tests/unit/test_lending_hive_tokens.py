@@ -156,7 +156,8 @@ def test_scopes_and_the_quota_apply_to_hive_grants(world):
 
 
 def test_a_revoke_during_redeem_issues_no_token(world):
-    """The revoke lands between the redeem's read of the grant and its write."""
+    """The revoke lands after the redeem has read the grant (as it looks up the
+    agent) and before its write."""
     from hive import lending as hive_lending
 
     lent = hive_lending.create_grant(world["hive"], agent_id="agent-1", borrower="visiting team",
@@ -170,7 +171,7 @@ def test_a_revoke_during_redeem_issues_no_token(world):
 
         def execute(self, sql, params=()):
             cur = real.execute(sql, params)
-            if sql.startswith("SELECT * FROM hive_grants"):
+            if sql.startswith("SELECT secret FROM agents"):
                 row = cur.fetchone()
                 hive_lending.revoke(real, lent["grant_id"])
                 return type("Done", (), {"fetchone": staticmethod(lambda: row)})()
