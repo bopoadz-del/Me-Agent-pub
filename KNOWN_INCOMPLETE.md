@@ -31,8 +31,11 @@ Both Phase B items now run on every code change; neither is skipped.
 
 ### Windows spawn caveat
 
-- Status: **WEAK** evidence on Windows host (subprocess / ProactorEventLoop teardown warnings observed in integration runs)
-- Action: re-run Phase A spawn/integration suite and Phase B airgap/live E2E on Linux+Docker before claiming full §11.4 completion
+- Status: **closed on Linux, unverified on Windows.** The spawn/integration suite (Phase A) and both
+  Phase B jobs run on Linux + Docker in CI on every code change, which was the action this entry
+  asked for. On a Windows host the subprocess / ProactorEventLoop teardown warnings seen in
+  integration runs have not been re-examined; Windows is not a supported way to run the stack
+  (`make up` needs a POSIX shell: Git Bash or WSL).
 
 ### Critical-path triviality rule (`TRIVIALITY_ALLOWLIST`)
 

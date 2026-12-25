@@ -1,5 +1,11 @@
 # Ship-gate evidence — Me-Agent
 
+> **Historical record, dated 2026-08-05.** It describes the ship gate as it
+> stood that day. Since then: Phase B (`make verify-airgap` and the live E2E)
+> runs in CI on every code change and is no longer "registered only"; the
+> stub detector's allow-list is empty. The current state is
+> `KNOWN_INCOMPLETE.md` and the CI runs on `main`.
+
 Branch: `ship/gate-parity`  
 Spec SSOT: `SELF_AGENT_SPEC_V1.md` (open PR #1 — not yet on main; ship-gate does not claim full §11.4 completion)  
 Date: 2026-08-05

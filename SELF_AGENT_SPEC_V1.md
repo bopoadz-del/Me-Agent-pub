@@ -16,11 +16,14 @@
 
 | ID | Change |
 |---|---|
-| **A1** | V1.0 → V1.1: Rule 9 (evidence-as-data / never echo LLM confidence) + `/tests/integration/test_injection.py`. Orchestrator assembles `ExecutionResult.confidence` / citations from step validation — no schema changes. Origin: gap-analysis adoption (`GAP_ANALYSIS.md` item A1), not an unexplained label. |
+| **A1** | V1.0 → V1.1: Rule 9 (evidence-as-data / never echo LLM confidence) + `/tests/integration/test_injection.py`. Orchestrator assembles `ExecutionResult.confidence` / citations from step validation — no schema changes. Origin: gap-analysis adoption (item A1 of a gap analysis that is not part of this repository), not an unexplained label. |
 | **A2** | Section 11.1: add `"scripts"` to `SKIP_DIRS` (stub detector must not flag its own `print`). Compensation: `/tests/unit/test_mutation_gate.py` meta-test — hollow module + hollow test pair must make the mutation gate exit 1 naming the survivor. |
 | **A3** | Rule 3: third declared test seam — `BlockRegistry.register_runner` (harness child-target swap). Spawner/registry refuse registered runners unless `TEST_MODE=true`. Runner injection swaps **only** the child process target callable; spawn context, scrubbed env, timeout escalation, and output validation remain the production path. |
 | **A4** | Airgap verifier unconditional: remove all `TEST_MODE` relaxations from `agent/security/airgap.py`; remove `-e TEST_MODE=true` from `make verify-airgap` and `ENV TEST_MODE=true` from `Dockerfile.airgap`. Verifier verifies one way always. |
 | **A5** | Withdrawn (owner ruling 6, local only): no `pysqlite3` fallback; stock `sqlite3` + `sqlite-vec` everywhere. |
+| **A6** | Lending and metering are built, not parked. `POST /lend`, `POST /lend/redeem` and `POST /lend/{grant_id}/revoke` exist on the hive and on the agent, and the agent serves `GET /lend/{grant_id}/usage`, `/usage/summary` and `/usage/export`. `docs/LENDING.md` is the contract for these routes; where it and Sections 1 or 6.1 differ on lending, `docs/LENDING.md` holds. `POST /billing/*` stays 501: no payment provider is wired, the usage export is the invoicing contract. |
+| **A7** | Section 7 step 5 as built: an accepted mission's profile is stored before it is queued; boot re-queues every mission left queued, running or paused, in acceptance order; a resumed mission carries over the steps that passed and sets `resumed_from` to the first step it runs. A mission found unfinished on more boots than `max_mission_resumes` ends as the agent's failure. |
+| **A8** | Section 8.1 step 5: a step's `estimated_cost_usd` is the owner's price (`STEP_COST_USD`, default 0.0), not a constant. Section 8.7: a probe that raises anything but the network's own refusal fails the report, and so does a missing config file. Section 6.3: the hive closes `/sync` with 4401 for an auth failure only (1003 unreadable frame, 1011 hive fault). |
 
 ---
 
@@ -94,7 +97,7 @@
 |---|---|---|
 | NATS JetStream broker | Direct WebSocket Hive↔agent | Broker abstraction added when >1 concurrent agent is real |
 | LanceDB | sqlite-vec inside the same SQLite file | Revisit only if vector volume demands it |
-| Stripe billing / lending / rent tokens / self-destruct engine | `POST /billing/*` and `POST /lend*` return HTTP 501 with body `{"detail": "V2"}` | Full lease lifecycle in V2 |
+| Stripe billing / rent tokens / self-destruct engine | `POST /billing/*` returns HTTP 501 with body `{"detail": "V2"}`. Lending and metering are built (amendment A6, `docs/LENDING.md`) | Payment provider in V2 |
 | Style Miner | Not present | If revived: code + markdown only, no PDF parsing |
 | Multi-agent mission leasing | Single agent; Hive rejects a second `register` for a different `agent_id` with 409 | V2 leases MUST carry fencing epochs checked on every Hive write |
 | Block marketplace | Not present | — |
@@ -106,7 +109,7 @@
 | Proposal diff contract (old/new/reason/source trigger) | Conflict replay shows both values | Make reason + source trigger mandatory on state changes |
 | Rule-based health/status model | No LLM-assigned status field in V1 | Config predicates decide green/amber/red |
 
-The 501 responses are complete implementations of the V1 contract, not stubs.
+The 501 response is the complete implementation of the V1 contract for `/billing/*`, not a stub.
 
 ---
 
@@ -466,7 +469,9 @@ async def test_mission_api_requires_bearer(agent_api):
 | `WS /sync` | JWT first-frame | Bidirectional sync (Section 6.3) |
 | `POST /message` | JWT, admin role | Store `{"target_agent_id", "payload"}` in `messages`; delivered on next sync |
 | `POST /admin/blocks` | JWT + `role=admin` claim | Upsert list of `BlockDef`; increments `version_clock` on change |
-| `POST /lend`, `POST /lend/redeem`, `POST /billing/*` | — | HTTP 501 `{"detail": "V2"}` |
+| `POST /lend`, `POST /lend/{grant_id}/revoke` | JWT + `role=admin` claim | Create or revoke a grant on an agent (amendment A6, `docs/LENDING.md`) |
+| `POST /lend/redeem` | one-time code | Borrower token for the grant's agent |
+| `POST /billing/*` | — | HTTP 501 `{"detail": "V2"}` |
 
 Admin JWTs are minted by `hive/admin_cli.py` using `HIVE_JWT_KEY` with `role=admin`,
 1h expiry.

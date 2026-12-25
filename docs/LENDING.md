@@ -1,6 +1,7 @@
 # Lending an agent: design
 
-Status: slice 1 done (#12, #15, #17). Slice 2 (issue #19) built. Part A: the
+Status: built. This document is the contract for the lending and metering
+routes (spec amendment A6). Slice 1 done (#12, #15, #17). Slice 2 (issue #19) built. Part A: the
 hive holds grants (`hive/lending.py`); `POST /lend` and `POST
 /lend/{grant_id}/revoke` take the admin role, `POST /lend/redeem` turns a code
 into a borrower token for the grant's agent. Part B: the agent accepts those
