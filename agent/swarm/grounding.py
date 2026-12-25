@@ -361,12 +361,17 @@ def _operand(name: str, upstream: Any, chunks: list[Chunk]) -> Optional[float]:
 
 
 def apply_formulas(
-    result: dict[str, Any], chunks: list[Chunk], formulas: dict[str, str], upstream: Any
+    result: dict[str, Any],
+    chunks: list[Chunk],
+    formulas: dict[str, str],
+    upstream: Any,
+    meter: Optional[dict[str, int]] = None,
 ) -> dict[str, Any]:
     """A field the kit defines by a formula is computed, not taken from the
     model: when every operand has exactly one verified value, the formula
     gives the field's value. Otherwise the model's value stands and must be
-    grounded like any other."""
+    grounded like any other. Each value computed is one tool call on ``meter``
+    (the step's usage): the calculation the step did, and nothing else."""
     import ast
 
     out = dict(result)
@@ -383,6 +388,8 @@ def apply_formulas(
         value = _evaluate(expr, env)
         if value is not None:
             out[field] = int(value) if float(value).is_integer() else round(value, 6)
+            if meter is not None:
+                meter["tool_calls"] = meter.get("tool_calls", 0) + 1
     return out
 
 
@@ -392,6 +399,7 @@ def parse_reply(
     output_schema: dict[str, Any],
     formulas: Optional[dict[str, str]] = None,
     upstream: Any = None,
+    meter: Optional[dict[str, int]] = None,
 ) -> tuple[dict[str, Any], list[dict[str, str]], list[str]]:
     """Return (result, citations, unheld fields) from a model reply."""
     if isinstance(raw.get("result"), dict):
@@ -399,7 +407,7 @@ def parse_reply(
     else:
         result = {k: v for k, v in raw.items() if k not in _DROP_KEYS}
     if formulas:
-        result = apply_formulas(result, chunks, formulas, upstream)
+        result = apply_formulas(result, chunks, formulas, upstream, meter)
     indices, unheld = ground(result, chunks, _cited_indices(raw, chunks), formulas)
     citations = [{"source": chunks[i].source, "excerpt": chunks[i].text} for i in indices]
     properties = output_schema.get("properties") if isinstance(output_schema, dict) else None

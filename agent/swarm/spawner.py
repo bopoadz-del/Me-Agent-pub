@@ -13,7 +13,7 @@ import jsonschema
 
 from agent.swarm.grounding import build_prompt, chunk_evidence, parse_reply, reply_format
 from agent.swarm.registry import BlockRegistry
-from agent.swarm.tools import TOOL_REGISTRY, AirGapError
+from agent.swarm.tools import AirGapError, file_reader
 from common.logging import OPERATIONAL_CONSTRAINTS, get_logger
 from common.models.llm_client import MockLLMClient, OllamaClient, configured_model, replay_client_from_env
 from common.models.schemas import BlockDef, PlanStep, StepOutput
@@ -76,6 +76,17 @@ def _execute_harness_block(block: BlockDef, step: PlanStep) -> dict[str, Any]:
     return {}
 
 
+def _read_evidence(evidence_paths: list[str], usage: dict[str, int]) -> list[tuple[str, str]]:
+    """Each attached document, read through the whitelisted file_reader. Every
+    read is one tool call on the step's usage."""
+    documents: list[tuple[str, str]] = []
+    for path in evidence_paths:
+        if path and os.path.isfile(path):
+            documents.append((Path(path).name, file_reader(path)))
+            usage["tool_calls"] = usage.get("tool_calls", 0) + 1
+    return documents
+
+
 def _child_worker(
     block_payload: dict[str, Any],
     step_payload: dict[str, Any],
@@ -103,29 +114,7 @@ def _child_worker(
             result_queue.put({"ok": True, "output": harness})
             return
         llm = _child_llm()
-        documents: list[tuple[str, str]] = []
-        for path in evidence_paths:
-            if path and os.path.isfile(path):
-                from agent.swarm.tools import file_reader
-
-                text = file_reader(path)
-                documents.append((Path(path).name, text))
-        chunks = chunk_evidence(documents)
-        for tool_name in step.tool_set or block.tools:
-            fn = TOOL_REGISTRY.get(tool_name)
-            if fn is None:
-                continue
-            if tool_name == "calculator":
-                from agent.swarm.tools import calculator
-
-                for chunk in chunks:
-                    for token in chunk.text.replace(",", " ").split():
-                        if any(c.isdigit() for c in token):
-                            usage["tool_calls"] += 1
-                            try:
-                                calculator(token)
-                            except Exception:  # noqa: BLE001
-                                continue
+        chunks = chunk_evidence(_read_evidence(evidence_paths, usage))
         needs_citation = bool(block.evidence_standard) and bool(chunks)
         feedback = ""
         result: dict[str, Any] = {}
@@ -144,7 +133,7 @@ def _child_worker(
                 feedback = "the reply was not a JSON object"
                 continue
             result, citations, unheld = parse_reply(
-                raw, chunks, block.output_json_schema, block.formulas, context
+                raw, chunks, block.output_json_schema, block.formulas, context, meter=usage
             )
             try:
                 jsonschema.validate(instance=result, schema=block.output_json_schema)

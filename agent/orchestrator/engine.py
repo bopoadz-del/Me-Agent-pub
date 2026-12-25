@@ -153,8 +153,8 @@ class HeadlessOrchestrator:
         ordered = _topological_sort(selected)
         steps: list[PlanStep] = []
         total_cost = 0.0
+        cost = step_cost_usd()
         for block in ordered:
-            cost = 0.05
             total_cost += cost
             steps.append(
                 PlanStep(
@@ -361,6 +361,15 @@ def _carried_over(plan: ExecutionPlan, completed: Optional[dict[str, Any]]) -> d
             break
         carried[step.block_id] = StepOutput.model_validate({**dump, "step_id": step.step_id})
     return carried
+
+
+def step_cost_usd() -> float:
+    """The owner's price for one plan step: STEP_COST_USD, else the
+    step_cost_usd constraint. Read when a mission is planned; never negative."""
+    raw = os.environ.get("STEP_COST_USD")
+    if raw is None or not raw.strip():
+        return float(OPERATIONAL_CONSTRAINTS["step_cost_usd"])
+    return max(0.0, float(raw))
 
 
 def _wrap_registry(raw: Any) -> BlockRegistry:

@@ -134,6 +134,12 @@ the order they were accepted; a mission that was part-way through continues
 from its first unfinished step (the result then carries `resumed_from`) and
 does not run its finished steps again.
 
+A mission may carry `max_cost_usd` (default 1.0). It is checked against the
+price you put on a plan step: set `STEP_COST_USD` in `.env` and a mission
+whose steps would cost more than its cap is refused with "cost limit
+exceeded". With no price set, a step on your own model server costs nothing
+and the cap never refuses.
+
 `domain_hint` names the kit to use. Leave it out and the agent chooses among every kit's blocks by the
 words of the task.
 

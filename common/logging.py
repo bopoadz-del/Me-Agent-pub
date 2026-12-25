@@ -20,6 +20,11 @@ OPERATIONAL_CONSTRAINTS = {
     # Boots that may put one unfinished mission back on the queue. A mission
     # the agent dies on every time must not hold the queue for ever.
     "max_mission_resumes": 3,
+    # What one plan step costs, in USD, for the cost gate (a mission whose
+    # steps cost more than its max_cost_usd is refused). The agent runs on the
+    # owner's own model server, so a step costs nothing unless the owner
+    # prices it: STEP_COST_USD overrides this.
+    "step_cost_usd": 0.0,
     **INPUT_BOUNDS,
 }
 

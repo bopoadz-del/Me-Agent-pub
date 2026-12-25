@@ -76,6 +76,8 @@ services:
       # its bundled server: OLLAMA_URL=http://ollama:11434.
       OLLAMA_URL: ${OLLAMA_URL:-http://host.docker.internal:11434}
       DATA_DIR: /data
+      # The owner's price for one plan step, for the cost gate. Empty: no price.
+      STEP_COST_USD: ${STEP_COST_USD:-}
     env_file:
       # OLLAMA_MODEL: the one place the model is named.
       - config/model.env
