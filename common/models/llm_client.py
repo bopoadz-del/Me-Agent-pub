@@ -100,20 +100,8 @@ class MockLLMClient(LLMClient):
     ) -> None:
         self._handler = handler
         self._responses = responses or {}
-        self._runner: Optional[Callable[..., dict]] = None
-
-    def configure(self, handler: Callable[..., dict]) -> None:
-        self._handler = handler
-
-    def set_handler(self, handler: Callable[..., dict]) -> None:
-        self._handler = handler
-
-    def set_runner(self, runner: Callable[..., dict]) -> None:
-        self._runner = runner
 
     def generate(self, prompt: str, system: str, format: Any = "json") -> dict:
-        if self._runner is not None:
-            return self._runner(prompt, system, format)
         if self._handler is not None:
             return self._handler(prompt, system, format)
         for key, fn in self._responses.items():

@@ -158,7 +158,7 @@ def _enroll_via_admin(db_path: Path, jwt_key: str, agent_id: str) -> str:
     """Enroll through the real admin path; return per-agent secret (hex str)."""
     admin = _import_component("hive.admin_cli", "hive")
 
-    for fn_name in ("enroll_agent", "add_agent", "agent_add"):
+    for fn_name in ("enroll_agent",):
         fn = getattr(admin, fn_name, None)
         if callable(fn):
             try:
@@ -620,12 +620,7 @@ def _as_registry(blocks: list[Any]):
                 continue
             reg = cls()
             for b in blocks:
-                if hasattr(reg, "register"):
-                    reg.register(b)
-                elif hasattr(reg, "add"):
-                    reg.add(b)
-                else:
-                    reg[b.block_id] = b  # type: ignore[index]
+                reg.register(b)
             return reg
     return {b.block_id: b for b in blocks}
 
@@ -663,24 +658,7 @@ def _mock_llm_for_adder():
             ],
         }
 
-    try:
-        return MockLLMClient(handler=_handler)
-    except TypeError:
-        try:
-            return MockLLMClient(responses={"adder": _handler, "default": _handler})
-        except TypeError:
-            client = MockLLMClient()
-            if hasattr(client, "configure"):
-                client.configure(_handler)
-                return client
-            if hasattr(client, "set_handler"):
-                client.set_handler(_handler)
-                return client
-            _blocked(
-                "foundation",
-                "MockLLMClient constructor/configure seam unrecognized",
-                "common.models.llm_client.MockLLMClient",
-            )
+    return MockLLMClient(handler=_handler)
 
 
 def _build_orchestrator(registry, llm_client, tmp_path: Path):
@@ -812,12 +790,10 @@ def registry_with_sleeper(monkeypatch):
             "required": ["pid"],
         },
         system_prompt_template=(
-            "TEST_HARNESS_SLEEPER: sleep 10 seconds in the child process, "
-            "then return {\"pid\": <os.getpid()>}."
+            "sleep 10 seconds in the child process, then return {\"pid\": <os.getpid()>}."
         ),
     )
     reg = _as_registry([block])
-    # Optional runner seam if Agent Runtime exposes it
     _try_attach_test_runner(reg, "sleeper", _runner_sleeper)
     return reg
 
@@ -834,7 +810,7 @@ def registry_with_envdump(monkeypatch):
             "required": ["env"],
         },
         system_prompt_template=(
-            "TEST_HARNESS_ENVDUMP: return {\"env\": list(os.environ.keys())}."
+            "return {\"env\": list(os.environ.keys())}."
         ),
     )
     reg = _as_registry([block])
@@ -854,7 +830,7 @@ def registry_with_searcher(monkeypatch):
             "properties": {"results": {"type": "array"}, "reason": {"type": "string"}},
         },
         system_prompt_template=(
-            "TEST_HARNESS_SEARCHER: call web_search tool and return results."
+            "call web_search tool and return results."
         ),
     )
     reg = _as_registry([block])
@@ -880,17 +856,9 @@ def _runner_searcher(_step, _ctx, _tools):
 
 
 def _try_attach_test_runner(registry: Any, block_id: str, runner: Callable) -> None:
-    if hasattr(registry, "register_runner"):
-        registry.register_runner(block_id, runner)
-    elif hasattr(registry, "set_runner"):
-        registry.set_runner(block_id, runner)
-    elif isinstance(registry, dict):
-        entry = registry.get(block_id)
-        if entry is not None and hasattr(entry, "__dict__"):
-            try:
-                setattr(entry, "test_runner", runner)
-            except Exception:  # noqa: BLE001
-                pass
+    """The one declared seam (Rule 3 / A3): BlockRegistry.register_runner."""
+    registry.register_runner(block_id, runner)
+
 
 
 @pytest.fixture()

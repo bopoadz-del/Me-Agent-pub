@@ -90,7 +90,7 @@ def _with_dependencies(selected: list[Any], registry: Any) -> tuple[list[Any], l
 
 class HeadlessOrchestrator:
     def __init__(self, registry: BlockRegistry, retriever: Any, spawner: SubAgentSpawner, store: Any) -> None:
-        self.registry = registry if isinstance(registry, BlockRegistry) else _wrap_registry(registry)
+        self.registry = registry
         self.retriever = retriever
         self.spawner = spawner
         self.store = store
@@ -370,14 +370,6 @@ def step_cost_usd() -> float:
     if raw is None or not raw.strip():
         return float(OPERATIONAL_CONSTRAINTS["step_cost_usd"])
     return max(0.0, float(raw))
-
-
-def _wrap_registry(raw: Any) -> BlockRegistry:
-    reg = BlockRegistry()
-    if isinstance(raw, dict):
-        for bid, block in raw.items():
-            reg.register(block)
-    return reg
 
 
 def _data_dir_bytes(path: str) -> int:

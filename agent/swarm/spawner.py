@@ -58,24 +58,6 @@ def _child_llm():
     return OllamaClient(model=configured_model())
 
 
-def _execute_harness_block(block: BlockDef, step: PlanStep) -> dict[str, Any]:
-    """Test-harness markers, honoured only under TEST_MODE=true: in production a
-    block prompt must never be able to hang a worker or read the env keys."""
-    if os.environ.get("TEST_MODE", "").lower() != "true":
-        return {}
-    prompt = block.system_prompt_template
-    if "TEST_HARNESS_SLEEPER" in prompt:
-        time.sleep(10)
-        return {"pid": os.getpid()}
-    if "TEST_HARNESS_ENVDUMP" in prompt:
-        return {"env": list(os.environ.keys())}
-    if "TEST_HARNESS_SEARCHER" in prompt:
-        from agent.swarm.tools import web_search
-
-        return {"results": web_search("test")}
-    return {}
-
-
 def _read_evidence(evidence_paths: list[str], usage: dict[str, int]) -> list[tuple[str, str]]:
     """Each attached document, read through the whitelisted file_reader. Every
     read is one tool call on the step's usage."""
@@ -95,7 +77,7 @@ def _child_worker(
     child_env: dict[str, str],
     result_queue: Queue,
 ) -> None:
-    """Production child entry — LLM / harness-marker path."""
+    """Production child entry: the block is answered by the model."""
     os.environ.clear()
     os.environ.update(child_env)
     block = BlockDef.model_validate(block_payload)
@@ -109,10 +91,6 @@ def _child_worker(
             usage["model_tokens"] = usage.get("model_tokens", 0) + reported["model_tokens"]
 
     try:
-        harness = _execute_harness_block(block, step)
-        if harness:
-            result_queue.put({"ok": True, "output": harness})
-            return
         llm = _child_llm()
         chunks = chunk_evidence(_read_evidence(evidence_paths, usage))
         needs_citation = bool(block.evidence_standard) and bool(chunks)

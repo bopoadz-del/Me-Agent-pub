@@ -34,16 +34,33 @@ def _step() -> PlanStep:
     return PlanStep(step_id="s", block_id="b", prompt_scope="x", tool_set=[])
 
 
-@pytest.mark.parametrize("marker", ["TEST_HARNESS_ENVDUMP", "TEST_HARNESS_SLEEPER", "TEST_HARNESS_SEARCHER"])
-def test_harness_markers_do_nothing_outside_test_mode(marker, monkeypatch):
-    monkeypatch.setenv("TEST_MODE", "false")
-    assert spawner._execute_harness_block(_block(f"{marker}: go"), _step()) == {}
+PRODUCT_PACKAGES = ("agent", "hive", "common", "domain-kits")
 
 
-def test_harness_markers_work_in_test_mode(monkeypatch):
-    monkeypatch.setenv("TEST_MODE", "true")
-    out = spawner._execute_harness_block(_block("TEST_HARNESS_ENVDUMP"), _step())
-    assert "TEST_MODE" in out["env"]
+def test_no_block_prompt_can_switch_the_child_into_a_harness_path():
+    """A block's prompt is text for the model. The child has no branch keyed on
+    words in it: a test that needs a child to sleep or dump its env registers
+    a runner through the declared seam (BlockRegistry.register_runner)."""
+    assert not hasattr(spawner, "_execute_harness_block")
+    for package in PRODUCT_PACKAGES:
+        for path in (REPO_ROOT / package).rglob("*.py"):
+            assert "TEST_HARNESS" not in path.read_text(encoding="utf-8"), path
+
+
+def test_product_classes_carry_no_alias_kept_for_a_test_harness():
+    from agent.orchestrator import engine
+    from agent.swarm.registry import BlockRegistry
+    from common.models.llm_client import MockLLMClient
+    from hive import admin_cli
+
+    for owner, names in (
+        (BlockRegistry, ("add", "set_runner", "__getitem__")),
+        (MockLLMClient, ("configure", "set_handler", "set_runner")),
+        (admin_cli, ("add_agent", "agent_add")),
+        (engine, ("_wrap_registry",)),
+    ):
+        for name in names:
+            assert not hasattr(owner, name), f"{owner.__name__}.{name}"
 
 
 def test_hive_module_builds_no_app_at_import(monkeypatch):

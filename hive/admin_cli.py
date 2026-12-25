@@ -39,14 +39,6 @@ def enroll_agent(
     return secret
 
 
-def add_agent(agent_id: str, db_path: str | None = None, jwt_key: str | None = None) -> str:
-    return enroll_agent(agent_id, db_path=db_path, jwt_key=jwt_key)
-
-
-def agent_add(agent_id: str, db_path: str | None = None, jwt_key: str | None = None) -> str:
-    return enroll_agent(agent_id, db_path=db_path, jwt_key=jwt_key)
-
-
 def register_blocks(paths: list[str], db_path: str | None = None) -> list[str]:
     """Register BlockDef JSON files (or directories of them); return changed ids."""
     blocks = load_block_files(paths)
