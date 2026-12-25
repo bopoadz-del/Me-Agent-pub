@@ -8,6 +8,7 @@ never a silent cast), one way to store, read back and search.
 from __future__ import annotations
 
 import json
+import math
 import sqlite3
 import struct
 from typing import Any, Optional
@@ -18,14 +19,25 @@ from common.storage.db import embedding_dim
 MAX_NEIGHBOURS = 4096
 
 
+def _storable(number: Any) -> bool:
+    """Whether a number is still a finite number once stored in 32 bits: 1e300
+    is a finite float that would be kept as infinity."""
+    try:
+        return math.isfinite(struct.unpack("<f", struct.pack("<f", number))[0])
+    except (OverflowError, struct.error):
+        return False
+
+
 def checked(embedding: Any) -> list[float]:
-    """``embedding`` as floats when it is a vector of the configured size;
-    ValueError otherwise."""
+    """``embedding`` as floats when it is a vector of the configured size whose
+    numbers can all be stored; ValueError otherwise."""
     size = len(embedding) if isinstance(embedding, (list, tuple)) else None
     if size != embedding_dim():
         raise ValueError(f"embedding dimension mismatch: got {size}, expected {embedding_dim()}")
     if not all(isinstance(x, (int, float)) and not isinstance(x, bool) for x in embedding):
         raise ValueError("embedding must be a list of numbers")
+    if not all(_storable(x) for x in embedding):
+        raise ValueError("embedding holds a number that is not finite or is too large to store")
     return [float(x) for x in embedding]
 
 
@@ -44,12 +56,15 @@ def drop(conn: sqlite3.Connection, rowid: int) -> None:
 
 
 def get(conn: sqlite3.Connection, rowid: int) -> Optional[list[float]]:
-    """The vector stored for the delta at ``rowid``, or None when it has none."""
+    """The vector stored for the delta at ``rowid``, or None when it has none.
+    A stored vector that is not all finite numbers (kept before they were
+    refused) is no vector: it cannot be compared, nor sent as JSON."""
     row = conn.execute("SELECT embedding FROM memories_vec WHERE rowid = ?", (int(rowid),)).fetchone()
     if row is None:
         return None
     blob = bytes(row[0])
-    return list(struct.unpack(f"<{len(blob) // 4}f", blob))
+    vector = list(struct.unpack(f"<{len(blob) // 4}f", blob))
+    return vector if all(math.isfinite(x) for x in vector) else None
 
 
 def nearest(conn: sqlite3.Connection, query: Any, limit: int) -> list[dict[str, Any]]:
@@ -85,5 +100,5 @@ def nearest(conn: sqlite3.Connection, query: Any, limit: int) -> list[dict[str, 
         {"delta_id": row["delta_id"], "key": row["key"],
          "value": json.loads(row["value"]) if row["value"] is not None else None,
          "distance": float(row["distance"])}
-        for row in rows[:limit]
+        for row in [r for r in rows if r["distance"] is not None and math.isfinite(r["distance"])][:limit]
     ]

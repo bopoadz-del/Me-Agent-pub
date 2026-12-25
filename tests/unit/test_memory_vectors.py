@@ -175,3 +175,55 @@ def test_preloaded_memories_keep_their_embedding_and_time(tmp_path, monkeypatch,
     bootstrapper._load_preload(store)
     assert store.conn.execute("SELECT timestamp FROM memory_deltas").fetchone()[0] == row[6]
     assert _keys(path, _axis(size, 0)) == (["north"] if with_column else [])
+
+
+UNSTORABLE = [float("nan"), float("inf"), float("-inf"), 1e300, 10**400]
+
+
+@pytest.mark.parametrize("number", UNSTORABLE, ids=["nan", "inf", "minus-inf", "1e300", "huge-int"])
+def test_a_number_that_cannot_be_stored_is_refused(tmp_path, size, number):
+    hive = open_db(str(tmp_path / "hive.db"))
+    reply = hive_sync.handle_agent_delta(
+        hive, "a1", {"key": "k", "value": {"v": 1}, "embedding": [number] + [0.0] * (size - 1)}, {"a1": 1})
+    assert [m.msg_type for m in reply] == ["ack"] and reply[0].payload["refused"]
+    assert hive.execute("SELECT COUNT(*) FROM memory_deltas").fetchone()[0] == 0
+    with pytest.raises(ValueError):
+        vectors.nearest(hive, [number] + [0.0] * (size - 1), 1)
+
+
+@pytest.mark.parametrize("number", [float("nan"), float("inf")])
+def test_a_bad_vector_already_stored_does_not_stop_logins_heartbeats_or_searches(tmp_path, monkeypatch, size, number):
+    """Databases written before the refusal can hold one."""
+    import hashlib
+    import hmac
+    import struct
+
+    from fastapi.testclient import TestClient
+
+    from hive import admin_cli
+    from hive.main import create_app
+
+    db = str(tmp_path / "hive.db")
+    secret = admin_cli.enroll_agent("a1", db_path=db)
+    hive = open_db(db)
+    _hive_with(hive, [("bad", {"n": 1}, "upsert", None), ("good", {"n": 2}, "upsert", _axis(size, 0))])
+    rowid = hive.execute("SELECT rowid FROM memory_deltas WHERE key = 'bad'").fetchone()[0]
+    hive.execute("INSERT INTO memories_vec(rowid, embedding) VALUES (?, ?)",
+                 (rowid, struct.pack(f"<{size}f", number, *[0.0] * (size - 1))))
+    hive.commit()
+
+    for name in ("HIVE_DB_PATH", "HIVE_JWT_KEY", "DATA_DIR"):
+        monkeypatch.setenv(name, str(tmp_path))  # create_app sets these; put them back afterwards
+    client = TestClient(create_app(db_path=db, jwt_key="k" * 40))
+    nonce = client.get("/auth/challenge", params={"agent_id": "a1"}).json()["nonce"]
+    proof = hmac.new(secret.encode(), nonce.encode(), hashlib.sha256).hexdigest()
+    login = client.post("/auth/prove", json={"agent_id": "a1", "nonce": nonce, "proof": proof})
+    assert login.status_code == 200
+    sent = {d["key"]: d["embedding"] for d in login.json()["memory_dump"]}
+    assert sent == {"bad": None, "good": _axis(size, 0)}
+
+    store, engine, path = _agent(tmp_path)
+    _beat(hive, engine)
+    assert store.conn.execute("SELECT COUNT(*) FROM memory_deltas").fetchone()[0] == 2
+    assert _keys(path, _axis(size, 0)) == ["good"]
+    assert [hit["key"] for hit in vectors.nearest(hive, _axis(size, 0), 5)] == ["good"]
