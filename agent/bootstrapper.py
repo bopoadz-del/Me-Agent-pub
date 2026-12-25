@@ -22,7 +22,7 @@ from fastapi.responses import FileResponse, Response
 from pydantic import BaseModel, Field
 
 from agent import lending, metering
-from agent.comms import CommsLink
+from agent.comms import CommsLink, mission_queue_max_depth
 from agent.memory import LocalStore, Retriever, SyncEngine
 from agent.orchestrator.engine import HeadlessOrchestrator, disk_over_limit
 from agent.swarm.registry import BlockRegistry
@@ -36,7 +36,7 @@ from agent.swarm.tools import (
 from common.http_limits import REQUEST_BODY_MAX_BYTES, BodySizeLimit
 from common.logging import OPERATIONAL_CONSTRAINTS, get_logger
 from agent.model_server import ModelServerGate
-from common.models.llm_client import MockLLMClient, OllamaClient, configured_model, replay_client_from_env
+from common.models.llm_client import OllamaClient, build_llm_client
 from common.models.schemas import BlockDef, ExecutionResult, MemoryDelta, MissionProfile, SessionGrant
 
 _logger = get_logger("agent.bootstrapper")
@@ -65,22 +65,6 @@ class MissionCreateBody(BaseModel):
     required_confidence: float = 0.9
     max_cost_usd: float = 1.0
     priority: int = 5
-
-
-def _mission_queue_max_depth() -> int:
-    raw = os.environ.get("MISSION_QUEUE_MAX_DEPTH")
-    if raw is not None and str(raw).strip() != "":
-        return max(0, int(raw))
-    return int(OPERATIONAL_CONSTRAINTS["mission_queue_max_depth"])
-
-
-def _build_llm():
-    """MockLLM when LLM_CLIENT=mock, replayed replies when LLM_CLIENT=replay;
-    otherwise the configured local model."""
-    if os.environ.get("LLM_CLIENT", "").lower() == "mock":
-        return MockLLMClient()
-    return replay_client_from_env() or OllamaClient(model=configured_model())
-
 
 
 def _model_gate(llm: Any) -> Optional[ModelServerGate]:
@@ -202,7 +186,7 @@ def _build_runtime(store: LocalStore, grant: Optional[SessionGrant] = None) -> d
     if grant is not None:
         for block in grant.blocks:
             registry.register(block)
-    llm = _build_llm()
+    llm = build_llm_client()
     spawner = SubAgentSpawner(registry, llm_client=llm)
     retriever = Retriever(store)
     orchestrator = HeadlessOrchestrator(registry, retriever, spawner, store)
@@ -346,7 +330,7 @@ def _create_api(runtime: dict[str, Any]) -> FastAPI:
                 if not real.is_relative_to(own):
                     raise HTTPException(status_code=403, detail="attached evidence is outside the grant")
         comms: CommsLink = runtime["comms"]
-        max_depth = _mission_queue_max_depth()
+        max_depth = mission_queue_max_depth()
         if hasattr(comms, "_max_depth"):
             comms._max_depth = max_depth
         if comms.queue_depth() >= max_depth:

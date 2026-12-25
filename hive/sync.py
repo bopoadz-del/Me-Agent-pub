@@ -424,20 +424,3 @@ def handle_agent_delta(
             vector_clock=hive_vector_clock(conn),
         )
     ]
-
-
-def memory_delta_from_row(row: dict[str, Any]) -> MemoryDelta:
-    ts_raw = row["timestamp"]
-    if isinstance(ts_raw, str):
-        ts = datetime.fromisoformat(ts_raw)
-    else:
-        ts = datetime.now(timezone.utc)
-    return MemoryDelta(
-        delta_id=row["delta_id"],
-        key=row["key"],
-        value=row["value"],
-        origin=row["origin"],
-        vector_clock=row["vector_clock"],
-        operation=row["operation"],
-        timestamp=ts,
-    )

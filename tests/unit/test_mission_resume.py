@@ -8,6 +8,7 @@ before the step's output is checkpointed, which is what a kill leaves behind.
 from __future__ import annotations
 
 import json
+import time
 from typing import Any
 
 import pytest
@@ -276,3 +277,30 @@ def test_the_queue_limit_does_not_turn_a_recovered_mission_away(tmp_path, monkey
     bootstrapper._recover_missions(runtime, online=False)
     assert len(runtime["comms"].queue) == len(accepted)
     assert not runtime["comms"].enqueue(_mission(names))
+
+
+# --- queue order (spec 8.2) ---------------------------------------------------
+
+@pytest.mark.parametrize(
+    "priorities, order",
+    [([5, 5, 5], [0, 1, 2]), ([5, 1, 3], [1, 2, 0]), ([9, 2, 2, 1], [3, 1, 2, 0]), ([10, 1], [1, 0])],
+)
+def test_the_worker_takes_the_most_urgent_mission_and_the_earliest_among_equals(tmp_path, priorities, order):
+    names = ["alpha"]
+    runtime = _runtime(str(tmp_path / "agent.db"), names, _Spawner())
+    comms = runtime["comms"]
+    accepted = []
+    for priority in priorities:
+        profile = MissionProfile(natural_language="run alpha", domain_hint="probe", priority=priority)
+        assert comms.enqueue(profile)
+        accepted.append(profile.mission_id)
+    finished: list[str] = []
+    comms.publish_fn = lambda message: finished.append(message["payload"]["mission_id"])
+    comms.start()
+    try:
+        deadline = time.time() + 10
+        while len(finished) < len(accepted) and time.time() < deadline:
+            time.sleep(0.02)
+    finally:
+        comms.stop()
+    assert finished == [accepted[i] for i in order]

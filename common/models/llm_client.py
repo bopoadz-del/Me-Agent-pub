@@ -158,6 +158,8 @@ def replay_client_from_env() -> Optional[ReplayLLMClient]:
 
 
 def build_llm_client() -> LLMClient:
+    """The agent's model client: a mock when LLM_CLIENT=mock, replayed replies
+    when LLM_CLIENT=replay, otherwise the configured local model."""
     import os
 
     mode = os.environ.get("LLM_CLIENT", "ollama").lower()

@@ -18,8 +18,8 @@ COPY agent/airgap_entrypoint.sh /app/agent/airgap_entrypoint.sh
 # Ollama uses: the airgap verifier needs it answering inside --network none.
 COPY --from=ollama/ollama:0.35.0@sha256:2a6e883b917fc543389599dae79918f5cac9e1438890506982f44aa4f5625d01 /usr/bin/ollama /usr/local/bin/ollama
 
-RUN mkdir -p /app/config \
-    && echo "airgap: true" > /app/config/agent.yaml
+# The tracked config is the file the verifier checksums.
+COPY config/agent.yaml /app/config/agent.yaml
 
 RUN chmod +x /app/agent/airgap_entrypoint.sh \
     && useradd --create-home --uid 1000 agent \

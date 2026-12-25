@@ -134,6 +134,10 @@ the order they were accepted; a mission that was part-way through continues
 from its first unfinished step (the result then carries `resumed_from`) and
 does not run its finished steps again.
 
+A mission may carry `priority`, 1 (most urgent) to 10, default 5: the queue
+runs the most urgent waiting mission next, and the one accepted first among
+equals.
+
 A mission may carry `max_cost_usd` (default 1.0). It is checked against the
 price you put on a plan step: set `STEP_COST_USD` in `.env` and a mission
 whose steps would cost more than its cap is refused with "cost limit

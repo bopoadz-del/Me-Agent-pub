@@ -15,7 +15,9 @@ from common.models.schemas import ExecutionResult, MissionProfile, StepOutput
 _logger = get_logger("agent.comms")
 
 
-def _mission_queue_max_depth() -> int:
+def mission_queue_max_depth() -> int:
+    """The most missions that may wait: MISSION_QUEUE_MAX_DEPTH, else the
+    mission_queue_max_depth constraint. Read when asked, so it can change."""
     raw = os.environ.get("MISSION_QUEUE_MAX_DEPTH")
     if raw is not None and str(raw).strip() != "":
         return max(0, int(raw))
@@ -56,7 +58,7 @@ class CommsLink:
         # versions of them that wait for it to finish (spec Section 8.6).
         self._in_use: set[str] = set()
         self._pending_blocks: dict[str, Any] = {}
-        self._max_depth = _mission_queue_max_depth()
+        self._max_depth = mission_queue_max_depth()
         # Manual capacity check — refuse rather than silently drop (deque maxlen).
         self.queue: deque[MissionProfile] = deque()
         self._lock = threading.Lock()
@@ -204,7 +206,10 @@ class CommsLink:
             profile: Optional[MissionProfile] = None
             with self._lock:
                 if self.queue:
-                    profile = self.queue.popleft()
+                    # Spec 8.2: the most urgent waiting mission (1 = highest),
+                    # and among equals the one accepted first.
+                    profile = min(self.queue, key=lambda waiting: waiting.priority)
+                    self.queue.remove(profile)
             if profile is None:
                 self._stop.wait(0.1)
                 continue
