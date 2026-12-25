@@ -124,8 +124,11 @@ def _load_preload(store: LocalStore) -> None:
     if mem_file.is_file():
         src = sqlite3.connect(str(mem_file))
         src.row_factory = sqlite3.Row
+        # A preload file may carry each delta's embedding as a JSON list.
+        has_embedding = "embedding" in {row[1] for row in src.execute("PRAGMA table_info(memory_deltas)")}
         rows = src.execute(
-            "SELECT delta_id, key, value, origin, vector_clock, operation, timestamp FROM memory_deltas"
+            "SELECT delta_id, key, value, origin, vector_clock, operation, timestamp, "
+            f"{'embedding' if has_embedding else 'NULL AS embedding'} FROM memory_deltas"
         ).fetchall()
         deltas = []
         for row in rows:
@@ -137,6 +140,8 @@ def _load_preload(store: LocalStore) -> None:
                     origin=row["origin"],
                     vector_clock=json.loads(row["vector_clock"]),
                     operation=row["operation"],
+                    timestamp=row["timestamp"],
+                    embedding=json.loads(row["embedding"]) if row["embedding"] else None,
                 )
             )
         store.apply_memory_dump(deltas)

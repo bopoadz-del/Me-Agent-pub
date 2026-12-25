@@ -164,3 +164,35 @@ def test_the_child_counts_each_model_call_and_the_tokens_it_reports(monkeypatch,
     reply = out.get_nowait()
     assert reply["ok"] is True and reply["usage"]["model_calls"] == calls
     assert reply["usage"].get("model_tokens") == total
+
+
+# --- the runner seam's child ----------------------------------------------------
+
+def _raises(exc):
+    def runner(_step, _context, _paths):
+        raise exc
+    return runner
+
+
+@pytest.mark.parametrize(
+    "runner, reply",
+    [
+        (lambda step, ctx, paths: {"saw": [step.block_id, ctx, paths]},
+         {"ok": True, "output": {"saw": ["probe", {"up": 1}, ["a.txt"]]}}),
+        (lambda step, ctx, paths: 7, {"ok": True, "output": {"value": 7}}),
+        (_raises(ValueError("Broken Part")), {"ok": False, "output": {"reason": "Broken Part"}}),
+        (_raises(spawner.AirGapError("Blocked HERE")), {"ok": False, "output": {"reason": "blocked here"}}),
+    ],
+)
+def test_a_runner_child_reports_what_its_runner_did(runner, reply):
+    import os
+    import queue
+
+    block = BlockDef(block_id="probe", name="probe", domain="probe", input_schema={"type": "object"},
+                     output_json_schema={"type": "object"}, system_prompt_template="probe")
+    step = {"step_id": "s1", "block_id": "probe", "depends_on": [], "prompt_scope": "probe",
+            "estimated_cost_usd": 0.0}
+    out: queue.Queue = queue.Queue()
+    spawner._child_runner_worker(
+        runner, block.model_dump(mode="json"), step, ["a.txt"], {"up": 1}, dict(os.environ), out)
+    assert out.get_nowait() == reply

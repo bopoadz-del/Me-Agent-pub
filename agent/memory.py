@@ -15,6 +15,7 @@ from typing import Any, Callable, Optional
 
 from common.logging import OPERATIONAL_CONSTRAINTS, get_logger
 from common.models.schemas import BlockDef, MemoryDelta, MissionState, StepOutput, SyncConflict
+from common.storage import vectors
 from common.storage.db import connect, migrate
 
 _logger = get_logger("agent.memory")
@@ -58,24 +59,39 @@ class LocalStore:
         self.last_profile: Any = None
 
     def apply_memory_dump(self, deltas: list[MemoryDelta]) -> None:
-        for delta in deltas:
-            self.conn.execute(
-                """
-                INSERT OR REPLACE INTO memory_deltas
-                    (delta_id, key, value, origin, vector_clock, operation, timestamp)
-                VALUES (?, ?, ?, ?, ?, ?, ?)
-                """,
-                (
-                    delta.delta_id,
-                    delta.key,
-                    json.dumps(delta.value) if delta.value is not None else None,
-                    delta.origin,
-                    json.dumps(delta.vector_clock),
-                    delta.operation,
-                    delta.timestamp.isoformat(),
-                ),
-            )
-        self.conn.commit()
+        """Store deltas with their embeddings, all of them or none. A delta
+        delivered again replaces itself and keeps its row, which its vector shares."""
+        try:
+            for delta in deltas:
+                row = self.conn.execute(
+                    """
+                    INSERT INTO memory_deltas
+                        (delta_id, key, value, origin, vector_clock, operation, timestamp)
+                    VALUES (?, ?, ?, ?, ?, ?, ?)
+                    ON CONFLICT(delta_id) DO UPDATE SET
+                        key = excluded.key, value = excluded.value, origin = excluded.origin,
+                        vector_clock = excluded.vector_clock, operation = excluded.operation,
+                        timestamp = excluded.timestamp
+                    RETURNING rowid
+                    """,
+                    (
+                        delta.delta_id,
+                        delta.key,
+                        json.dumps(delta.value) if delta.value is not None else None,
+                        delta.origin,
+                        json.dumps(delta.vector_clock),
+                        delta.operation,
+                        delta.timestamp.isoformat(),
+                    ),
+                ).fetchall()[0]
+                if delta.embedding is None:
+                    vectors.drop(self.conn, row[0])
+                else:
+                    vectors.put(self.conn, row[0], delta.embedding)
+            self.conn.commit()
+        except Exception:
+            self.conn.rollback()
+            raise
 
     def apply_blocks(self, blocks: list[BlockDef]) -> None:
         for block in blocks:
@@ -444,6 +460,10 @@ class SyncEngine:
                 origin=payload.get("origin", "hive"),
                 vector_clock=clock or {self.agent_id: self.vector_clock.get(self.agent_id, 0)},
                 operation=payload.get("operation", "upsert"),
+                embedding=payload.get("embedding"),
+                # The hive's own id and time: a delta sent twice is one row, and
+                # "the latest for a key" means what it means on the hive.
+                **{name: payload[name] for name in ("delta_id", "timestamp") if payload.get(name)},
             )
             self.store.apply_memory_dump([delta])
         elif msg_type == "conflict":

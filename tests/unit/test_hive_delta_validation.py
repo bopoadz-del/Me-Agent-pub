@@ -102,3 +102,27 @@ def test_a_dump_that_cannot_be_built_takes_no_lease(hive_db):
         _login(conn, secret)
     active = conn.execute("SELECT active FROM agents WHERE agent_id = 'a1'").fetchone()[0]
     assert active == 0
+
+
+@pytest.mark.parametrize(
+    "delta, agent, unseen",
+    [
+        ({"hive": 1}, {}, True),
+        ({"hive": 2}, {"hive": 1}, True),
+        ({"hive": 1, "b": 3}, {"hive": 5, "b": 2}, True),
+        ({"hive": 1}, {"hive": 1}, False),
+        ({"hive": 1, "b": 2}, {"hive": 4, "b": 2, "a1": 9}, False),
+    ],
+)
+def test_a_delta_is_unseen_only_when_some_part_of_its_clock_is_ahead(delta, agent, unseen):
+    assert hive_sync.delta_unseen_by(delta, agent) is unseen
+
+
+def test_a_heartbeat_sends_only_what_the_agent_has_not_seen(hive_db):
+    conn, _secret = hive_db
+    for number in (1, 2, 3):
+        hive_sync.insert_delta(conn, key=f"k{number}", value={"n": number}, origin="hive", vector_clock={"hive": number})
+    for seen in (0, 2, 3):
+        sent = [m.payload["key"] for m in hive_sync.heartbeat_response(conn, "a1", {"hive": seen})
+                if m.msg_type == "memory_delta"]
+        assert sent == [f"k{n}" for n in range(seen + 1, 4)]

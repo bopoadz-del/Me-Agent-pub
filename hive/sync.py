@@ -10,7 +10,7 @@ from typing import Any, Optional
 from pydantic import ValidationError
 
 from common.models.schemas import INPUT_BOUNDS, HiveMessage, MemoryDelta, SyncConflict
-from common.storage.db import embedding_dim
+from common.storage import vectors
 from hive import lending as hive_lending
 
 
@@ -58,13 +58,14 @@ def delta_unseen_by(delta_clock: dict[str, int], agent_clock: dict[str, int]) ->
 
 def load_deltas(conn: sqlite3.Connection) -> list[dict[str, Any]]:
     rows = conn.execute(
-        "SELECT delta_id, key, value, origin, vector_clock, operation, timestamp "
+        "SELECT rowid AS row_id, delta_id, key, value, origin, vector_clock, operation, timestamp "
         "FROM memory_deltas ORDER BY timestamp ASC"
     ).fetchall()
     out: list[dict[str, Any]] = []
     for row in rows:
         out.append(
             {
+                "row_id": row["row_id"],
                 "delta_id": row["delta_id"],
                 "key": row["key"],
                 "value": _parse_json(row["value"]),
@@ -122,11 +123,9 @@ def insert_delta(
 ) -> dict[str, Any]:
     did = delta_id or str(uuid.uuid4())
     ts = datetime.now(timezone.utc).isoformat()
-    if embedding is not None and len(embedding) != embedding_dim():
+    if embedding is not None:
         # Checked before any write: a wrong-sized embedding stores nothing.
-        raise ValueError(
-            f"embedding dimension mismatch: got {len(embedding)}, expected {embedding_dim()}"
-        )
+        vectors.checked(embedding)
     try:
         cursor = conn.execute(
             """
@@ -145,11 +144,7 @@ def insert_delta(
             ),
         )
         if embedding is not None:
-            # sqlite-vec: the vector row shares the delta's rowid.
-            conn.execute(
-                "INSERT INTO memories_vec(rowid, embedding) VALUES (?, ?)",
-                (int(cursor.lastrowid), json.dumps(embedding)),
-            )
+            vectors.put(conn, int(cursor.lastrowid), embedding)
         conn.commit()
     except Exception:
         # The delta and its vector land together or not at all.
@@ -225,6 +220,7 @@ def heartbeat_response(
                         "origin": delta["origin"],
                         "operation": delta["operation"],
                         "timestamp": delta["timestamp"],
+                        "embedding": vectors.get(conn, delta["row_id"]),
                     },
                     vector_clock=delta["vector_clock"],
                 )
@@ -295,6 +291,12 @@ def handle_agent_delta(
             )
         except ValidationError as exc:
             refused = f"malformed memory delta: {exc.errors()[0].get('msg', 'invalid')}"
+        else:
+            if embedding is not None:
+                try:
+                    vectors.checked(embedding)
+                except ValueError as exc:
+                    refused = f"malformed memory delta: {exc}"
     if refused is None:
         max_bytes = int(INPUT_BOUNDS["max_memory_value_kb"]) * 1024
         if len(json.dumps(value).encode("utf-8")) > max_bytes:
@@ -333,6 +335,8 @@ def handle_agent_delta(
                     "value": value,
                     "origin": session_id,
                     "operation": operation,
+                    "timestamp": stored["timestamp"],
+                    "embedding": embedding,
                 },
                 vector_clock=merged,
             ),
@@ -366,6 +370,8 @@ def handle_agent_delta(
                     "value": value,
                     "origin": session_id,
                     "operation": operation,
+                    "timestamp": stored["timestamp"],
+                    "embedding": embedding,
                 },
                 vector_clock=merged,
             ),

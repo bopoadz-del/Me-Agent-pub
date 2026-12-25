@@ -15,6 +15,7 @@ import jwt
 
 from common.logging import require_secret
 from common.models.schemas import AuthChallenge, AuthProof, BlockDef, MemoryDelta, SessionGrant
+from common.storage import vectors
 
 AUTH_FAIL_DETAIL = "unauthorized"
 NONCE_TTL_SECONDS = 60
@@ -73,7 +74,7 @@ def issue_challenge(conn: sqlite3.Connection, agent_id: str) -> AuthChallenge:
 
 def _load_memory_dump(conn: sqlite3.Connection) -> list[MemoryDelta]:
     rows = conn.execute(
-        "SELECT delta_id, key, value, origin, vector_clock, operation, timestamp "
+        "SELECT rowid AS row_id, delta_id, key, value, origin, vector_clock, operation, timestamp "
         "FROM memory_deltas ORDER BY timestamp ASC"
     ).fetchall()
     dump: list[MemoryDelta] = []
@@ -94,6 +95,7 @@ def _load_memory_dump(conn: sqlite3.Connection) -> list[MemoryDelta]:
                 vector_clock=clock,
                 operation=row["operation"],
                 timestamp=ts,
+                embedding=vectors.get(conn, row["row_id"]),
             )
         )
     return dump

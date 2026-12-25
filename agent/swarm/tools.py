@@ -2,16 +2,16 @@
 from __future__ import annotations
 
 import ast
-import json
 import operator as op
 import os
 import re
-import sqlite3
 from pathlib import Path
 from typing import Any, Optional
 
 from common.logging import OPERATIONAL_CONSTRAINTS, data_dir
 from common.models.schemas import require_mission_id
+from common.storage import vectors
+from common.storage.db import connect
 
 _OPS = {
     ast.Add: op.add,
@@ -191,39 +191,16 @@ def web_search(query: str) -> list[dict[str, Any]]:
 
 
 def vector_search(query_embedding: list[float], db_path: str, limit: int = 5) -> list[dict[str, Any]]:
-    conn = sqlite3.connect(db_path)
-    conn.row_factory = sqlite3.Row
+    """The memories in ``db_path`` nearest to ``query_embedding``, nearest
+    first, each with its distance. A search that cannot run raises; it never
+    answers with memories it did not compare."""
+    if not Path(db_path).is_file():
+        raise FileNotFoundError(f"no memory store at {db_path}")
+    conn = connect(db_path)
     try:
-        import sqlite_vec
-
-        conn.enable_load_extension(True)
-        sqlite_vec.load(conn)
-        conn.enable_load_extension(False)
-        rows = conn.execute(
-            """
-            SELECT m.delta_id, m.key, m.value, v.distance
-            FROM memories_vec v
-            JOIN memory_deltas m ON m.rowid = v.rowid
-            WHERE v.embedding MATCH ?
-            ORDER BY v.distance
-            LIMIT ?
-            """,
-            (json.dumps(query_embedding), limit),
-        ).fetchall()
-    except sqlite3.Error:
-        rows = conn.execute(
-            "SELECT delta_id, key, value FROM memory_deltas LIMIT ?",
-            (limit,),
-        ).fetchall()
+        return vectors.nearest(conn, query_embedding, limit)
     finally:
         conn.close()
-    out: list[dict[str, Any]] = []
-    for row in rows:
-        value = row["value"]
-        if isinstance(value, str):
-            value = json.loads(value)
-        out.append({"delta_id": row["delta_id"], "key": row["key"], "value": value})
-    return out
 
 
 TOOL_REGISTRY: dict[str, Any] = {

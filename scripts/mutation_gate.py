@@ -34,6 +34,7 @@ MUTATION_TESTS: dict[str, list[str]] = {
     "hive/sync.py": [
         "tests/integration/test_sync.py",
         "tests/unit/test_hive_delta_validation.py",
+        "tests/unit/test_memory_vectors.py",
     ],
 }
 
