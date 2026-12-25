@@ -5,32 +5,19 @@ redeem code is stored only as its hash. Redeeming signs a borrower token with
 a key derived from THAT agent's enrolment secret (common/lending_tokens.py):
 the agent can verify it, no other agent can, and no agent holds the hive's
 key. Revoking advances the grant's epoch. Field rules and bounds are shared
-with agent-held grants.
+with agent-held grants; the lifecycle itself is common/lending_grants.py.
 """
 from __future__ import annotations
 
-import hashlib
 import json
-import secrets
 import sqlite3
-import uuid
-from datetime import datetime, timedelta, timezone
 from typing import Any, Optional
 
-from common import lending_tokens
-from common.logging import OPERATIONAL_CONSTRAINTS
+from common import lending_grants
+from common.lending_grants import GrantRefused  # noqa: F401  (the one refusal, re-exported for callers)
 
-
-class GrantRefused(Exception):
-    """A code that does not stand for a live grant."""
-
-
-def _now() -> datetime:
-    return datetime.now(timezone.utc)
-
-
-def _hash(code: str) -> str:
-    return hashlib.sha256(code.encode("utf-8")).hexdigest()
+#: Where the hive keeps the grants it lends.
+TABLE = "hive_grants"
 
 
 def ensure_schema(conn: sqlite3.Connection) -> None:
@@ -77,69 +64,29 @@ def create_grant(
     outside its rule."""
     if conn.execute("SELECT 1 FROM agents WHERE agent_id = ?", (agent_id,)).fetchone() is None:
         raise ValueError(f"agent is not enrolled: {agent_id}")
-    lending_tokens.check_fields(scopes, domains, ttl_seconds, max_missions, _known_domains(conn))
     ensure_schema(conn)
-    now = _now()
-    grant_id = uuid.uuid4().hex
-    code = secrets.token_urlsafe(24)
-    expires_at = now + timedelta(seconds=int(ttl_seconds))
-    conn.execute(
-        "INSERT INTO hive_grants(grant_id, agent_id, borrower, scopes, domains, not_before, expires_at, "
-        "max_missions, redeem_hash) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)",
-        (grant_id, agent_id, borrower, json.dumps(sorted(set(scopes))), json.dumps(domains), now.isoformat(),
-         expires_at.isoformat(), int(max_missions), _hash(code)),
+    stored = lending_grants.store(
+        conn, TABLE, borrower=borrower, scopes=scopes, domains=domains, ttl_seconds=ttl_seconds,
+        max_missions=max_missions, known_domains=_known_domains(conn), extra={"agent_id": agent_id},
     )
-    conn.commit()
-    return {"grant_id": grant_id, "agent_id": agent_id, "redeem_code": code, "expires_at": expires_at.isoformat()}
-
-
-def _live(row: Any, now: datetime) -> bool:
-    return (
-        row is not None
-        and row["revoked_at"] is None
-        and datetime.fromisoformat(row["not_before"]) <= now < datetime.fromisoformat(row["expires_at"])
-    )
+    return {"grant_id": stored["grant_id"], "agent_id": agent_id, "redeem_code": stored["redeem_code"],
+            "expires_at": stored["expires_at"]}
 
 
 def redeem(conn: sqlite3.Connection, code: str) -> dict[str, str]:
     """Turn a one-time code into a borrower token for the grant's agent.
     GrantRefused for an unknown, used, revoked or out-of-window code."""
     ensure_schema(conn)
-    now = _now()
-    row = conn.execute("SELECT * FROM hive_grants WHERE redeem_hash = ?", (_hash(code),)).fetchone()
-    if not _live(row, now):
-        raise GrantRefused("code does not stand for a live grant")
+    at = lending_grants.now()
+    row = lending_grants.live_for_code(conn, TABLE, code, at)
     agent = conn.execute("SELECT secret FROM agents WHERE agent_id = ?", (row["agent_id"],)).fetchone()
     if agent is None:
         raise GrantRefused("the grant's agent is no longer enrolled")
-    # The write re-checks what the read saw: a revoke landing in between wins.
-    took = conn.execute(
-        "UPDATE hive_grants SET redeemed = 1 "
-        "WHERE grant_id = ? AND redeemed = 0 AND revoked_at IS NULL AND epoch = ?",
-        (row["grant_id"], row["epoch"]),
-    ).rowcount
-    conn.commit()
-    if took != 1:
-        raise GrantRefused("code already redeemed or revoked")
-    ttl = int(OPERATIONAL_CONSTRAINTS["borrower_token_ttl_seconds"])
-    exp = min(now + timedelta(seconds=ttl), datetime.fromisoformat(row["expires_at"]))
-    token = lending_tokens.encode(
-        {
-            "sub": f"grant:{row['grant_id']}",
-            "grant": row["grant_id"],
-            "agent": row["agent_id"],
-            "borrower": row["borrower"],
-            "scope": json.loads(row["scopes"]),
-            "domains": json.loads(row["domains"]),
-            "max_missions": row["max_missions"],
-            "epoch": row["epoch"],
-            "jti": uuid.uuid4().hex,
-            "iat": int(now.timestamp()),
-            "exp": int(exp.timestamp()),
-        },
-        str(agent["secret"]),
+    lending_grants.take_code(conn, TABLE, row)
+    return lending_grants.sign_token(
+        row, str(agent["secret"]), at,
+        {"agent": row["agent_id"], "borrower": row["borrower"], "max_missions": row["max_missions"]},
     )
-    return {"token": token, "expires_at": exp.isoformat()}
 
 
 def grant_state(conn: sqlite3.Connection, agent_id: str) -> dict[str, dict[str, Any]]:
@@ -148,7 +95,7 @@ def grant_state(conn: sqlite3.Connection, agent_id: str) -> dict[str, dict[str, 
     ensure_schema(conn)
     rows = conn.execute(
         "SELECT grant_id, epoch, revoked_at, expires_at FROM hive_grants WHERE agent_id = ? AND expires_at > ?",
-        (agent_id, _now().isoformat()),
+        (agent_id, lending_grants.now().isoformat()),
     ).fetchall()
     return {
         row["grant_id"]: {"epoch": row["epoch"], "revoked": row["revoked_at"] is not None,
@@ -160,9 +107,4 @@ def grant_state(conn: sqlite3.Connection, agent_id: str) -> dict[str, dict[str, 
 def revoke(conn: sqlite3.Connection, grant_id: str) -> bool:
     """End a grant and every token it issued; False when there is no such grant."""
     ensure_schema(conn)
-    changed = conn.execute(
-        "UPDATE hive_grants SET revoked_at = COALESCE(revoked_at, ?), epoch = epoch + 1 WHERE grant_id = ?",
-        (_now().isoformat(), grant_id),
-    ).rowcount
-    conn.commit()
-    return changed == 1
+    return lending_grants.revoke(conn, TABLE, grant_id)

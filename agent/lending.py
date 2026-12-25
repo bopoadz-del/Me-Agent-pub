@@ -12,17 +12,17 @@ is a later slice.
 """
 from __future__ import annotations
 
-import hashlib
 import json
-import secrets
 import sqlite3
-import uuid
 from dataclasses import dataclass
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from typing import Any, Optional
 
-from common import lending_tokens
+from common import lending_grants, lending_tokens
+from common.lending_grants import GrantRefused  # noqa: F401  (the one refusal, re-exported for callers)
+from common.lending_grants import is_live as _live
+from common.lending_grants import now as _now
 from common.lending_tokens import SCOPES  # noqa: F401  (re-exported for callers)
 from common.logging import OPERATIONAL_CONSTRAINTS
 
@@ -43,8 +43,8 @@ ROUTE_ACCESS: dict[tuple[str, str], str] = {
     ("GET", "/lend/{grant_id}/usage/export"): "mission:read",
 }
 
-class GrantRefused(Exception):
-    """A code or token that does not stand for a live grant."""
+#: Where the agent keeps the grants its owner makes.
+TABLE = "grants"
 
 
 @dataclass(frozen=True)
@@ -56,14 +56,6 @@ class Grant:
     expires_at: datetime
     max_missions: int
     missions_used: int
-
-
-def _now() -> datetime:
-    return datetime.now(timezone.utc)
-
-
-def _hash(code: str) -> str:
-    return hashlib.sha256(code.encode("utf-8")).hexdigest()
 
 
 def evidence_dir(grant_id: str) -> str:
@@ -120,70 +112,26 @@ def create_grant(
     """Store a grant; return its id, the one-time redeem code and its expiry.
     ValueError when a field is outside its bound. With ``known_domains`` (the
     kits the agent has loaded), every domain must be one of them."""
-    lending_tokens.check_fields(scopes, domains, ttl_seconds, max_missions, known_domains)
     ensure_schema(conn)
-    now = _now()
-    grant_id = uuid.uuid4().hex
-    code = secrets.token_urlsafe(24)
-    expires_at = now + timedelta(seconds=int(ttl_seconds))
-    conn.execute(
-        "INSERT INTO grants(grant_id, borrower, scopes, domains, not_before, expires_at, max_missions, redeem_hash) "
-        "VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
-        (grant_id, borrower, json.dumps(sorted(set(scopes))), json.dumps(domains), now.isoformat(),
-         expires_at.isoformat(), int(max_missions), _hash(code)),
+    return lending_grants.store(
+        conn, TABLE, borrower=borrower, scopes=scopes, domains=domains, ttl_seconds=ttl_seconds,
+        max_missions=max_missions, known_domains=known_domains,
     )
-    conn.commit()
-    return {"grant_id": grant_id, "redeem_code": code, "expires_at": expires_at.isoformat()}
 
 
 def _row(conn: sqlite3.Connection, where: str, value: str) -> Any:
-    if where not in ("grant_id", "redeem_hash"):
-        raise ValueError(f"not a grant lookup column: {where}")
     ensure_schema(conn)
-    cur = conn.cursor()
-    cur.row_factory = sqlite3.Row  # this query only; the shared connection is untouched
-    return cur.execute(f"SELECT * FROM grants WHERE {where} = ?", (value,)).fetchone()
-
-
-def _live(row: Any, now: datetime) -> bool:
-    return (
-        row is not None
-        and row["revoked_at"] is None
-        and datetime.fromisoformat(row["not_before"]) <= now < datetime.fromisoformat(row["expires_at"])
-    )
+    return lending_grants.find(conn, TABLE, where, value)
 
 
 def redeem(conn: sqlite3.Connection, code: str, key: str) -> dict[str, str]:
     """Turn a one-time code into a borrower token. GrantRefused for an unknown,
     used, revoked or out-of-window code."""
-    now = _now()
-    row = _row(conn, "redeem_hash", _hash(code))
-    if not _live(row, now):
-        raise GrantRefused("code does not stand for a live grant")
-    # The write re-checks what the read saw: a revoke landing in between wins.
-    took = conn.execute(
-        "UPDATE grants SET redeemed = 1 WHERE grant_id = ? AND redeemed = 0 AND revoked_at IS NULL AND epoch = ?",
-        (row["grant_id"], row["epoch"]),
-    ).rowcount
-    conn.commit()
-    if took != 1:
-        raise GrantRefused("code already redeemed or revoked")
-    ttl = int(OPERATIONAL_CONSTRAINTS["borrower_token_ttl_seconds"])
-    exp = min(now + timedelta(seconds=ttl), datetime.fromisoformat(row["expires_at"]))
-    token = lending_tokens.encode(
-        {
-            "sub": f"grant:{row['grant_id']}",
-            "grant": row["grant_id"],
-            "scope": json.loads(row["scopes"]),
-            "domains": json.loads(row["domains"]),
-            "epoch": row["epoch"],
-            "jti": uuid.uuid4().hex,
-            "iat": int(now.timestamp()),
-            "exp": int(exp.timestamp()),
-        },
-        key,
-    )
-    return {"token": token, "expires_at": exp.isoformat()}
+    ensure_schema(conn)
+    at = _now()
+    row = lending_grants.live_for_code(conn, TABLE, code, at)
+    lending_grants.take_code(conn, TABLE, row)
+    return lending_grants.sign_token(row, key, at)
 
 
 def verify(conn: sqlite3.Connection, token: str, key: str) -> Grant:
@@ -322,8 +270,4 @@ def mission_grant(conn: sqlite3.Connection, mission_id: str) -> Optional[str]:
 def revoke(conn: sqlite3.Connection, grant_id: str) -> bool:
     """End a grant and every token it issued; False when there is no such grant."""
     ensure_schema(conn)
-    changed = conn.execute(
-        "UPDATE grants SET revoked_at = ?, epoch = epoch + 1 WHERE grant_id = ?", (_now().isoformat(), grant_id)
-    ).rowcount
-    conn.commit()
-    return changed == 1
+    return lending_grants.revoke(conn, TABLE, grant_id)
