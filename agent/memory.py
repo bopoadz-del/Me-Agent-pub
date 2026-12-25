@@ -463,10 +463,8 @@ class SyncEngine:
             blocks_raw = payload.get("blocks") or []
             if blocks_raw:
                 blocks = [BlockDef.model_validate(b) for b in blocks_raw]
-                self.store.apply_blocks(blocks)
-                if self.comms is not None and hasattr(self.comms, "orchestrator"):
-                    orch = self.comms.orchestrator
-                    if hasattr(orch, "registry"):
-                        for block in blocks:
-                            orch.registry.register(block)
-
+                if self.comms is not None:
+                    # Version compare and no swap under a running mission (8.6).
+                    self.comms.update_blocks(blocks)
+                else:
+                    self.store.apply_blocks(blocks)

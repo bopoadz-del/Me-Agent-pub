@@ -52,6 +52,10 @@ class CommsLink:
         self._waiting: dict[str, str] = {}
         # Mission id -> the checkpoint a recovered mission resumes from.
         self._resume: dict[str, dict[str, Any]] = {}
+        # The blocks the mission now running was planned on, and the newer
+        # versions of them that wait for it to finish (spec Section 8.6).
+        self._in_use: set[str] = set()
+        self._pending_blocks: dict[str, Any] = {}
         self._max_depth = _mission_queue_max_depth()
         # Manual capacity check — refuse rather than silently drop (deque maxlen).
         self.queue: deque[MissionProfile] = deque()
@@ -92,6 +96,39 @@ class CommsLink:
             self._publish(
                 {"msg_type": "command", "payload": {"action": "resume", "mission_id": profile.mission_id}}
             )
+
+    def update_blocks(self, blocks: list[Any]) -> None:
+        """A block registry update from the hive (spec Section 8.6). A block
+        replaces the one held only when its version_clock is higher. A newer
+        version of a block the running mission was planned on waits: the
+        mission finishes on the old one, then the registry reloads."""
+        registry = self.orchestrator.registry
+        store = getattr(self.orchestrator, "store", None)
+        with self._lock:
+            newer = []
+            for block in blocks:
+                held = self._pending_blocks.get(block.block_id) or registry.get(block.block_id)
+                if held is None or block.version_clock > held.version_clock:
+                    newer.append(block)
+            if newer and store is not None:
+                store.apply_blocks(newer)
+            for block in newer:
+                if block.block_id in self._in_use:
+                    self._pending_blocks[block.block_id] = block
+                    _logger.warning(
+                        f"block {block.block_id} version {block.version_clock} arrived while a mission "
+                        "runs on the older version; the mission finishes on it, then the block reloads"
+                    )
+                else:
+                    registry.register(block)
+
+    def _release_blocks(self) -> None:
+        """The mission is over: load the block versions that waited for it."""
+        with self._lock:
+            self._in_use = set()
+            waited, self._pending_blocks = self._pending_blocks, {}
+            for block in waited.values():
+                self.orchestrator.registry.register(block)
 
     def abandon(self, mission_id: str, reason: str) -> None:
         """End, as the agent's own failure, a mission that cannot be resumed."""
@@ -183,7 +220,10 @@ class CommsLink:
         with self._lock:
             checkpoint = self._resume.pop(profile.mission_id, None)
         try:
-            plan = self.orchestrator.resolve(profile)
+            with self._lock:
+                # Planned and marked in use in one step: no update lands between.
+                plan = self.orchestrator.resolve(profile)
+                self._in_use = {step.block_id for step in plan.steps}
             if checkpoint is None:
                 result = self.orchestrator.execute(plan)
             else:
@@ -191,6 +231,8 @@ class CommsLink:
         except Exception as exc:  # noqa: BLE001 - the worker must outlive one mission
             _logger.error(f"mission {profile.mission_id} failed in the agent: {exc}")
             result = _agent_failure(profile.mission_id, "worker", f"the agent failed: {exc}")
+        finally:
+            self._release_blocks()
         self._finish(profile.mission_id, started, datetime.now(timezone.utc).isoformat(), result)
 
     def _finish(self, mission_id: str, started: str, ended: str, result: ExecutionResult) -> None:
