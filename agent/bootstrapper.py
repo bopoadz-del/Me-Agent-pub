@@ -34,7 +34,7 @@ from agent.swarm.tools import (
     store_upload,
 )
 from common.http_limits import REQUEST_BODY_MAX_BYTES, BodySizeLimit
-from common.logging import OPERATIONAL_CONSTRAINTS, get_logger
+from common.logging import OPERATIONAL_CONSTRAINTS, data_dir, get_logger, require_secret
 from agent.model_server import ModelServerGate
 from common.models.llm_client import OllamaClient, build_llm_client
 from common.models.schemas import BlockDef, ExecutionResult, MemoryDelta, MissionProfile, SessionGrant
@@ -85,15 +85,14 @@ def _require(name: str) -> str:
     return str(val).strip()
 
 
-MIN_SECRET_LENGTH = 32
-
-
 def _require_secret(name: str) -> str:
-    """A secret is required, at least MIN_SECRET_LENGTH characters."""
+    """A secret is required, as long as every secret must be (min_secret_length)."""
     val = _require(name)
-    if len(val) < MIN_SECRET_LENGTH:
-        _fail(f"{name} must be at least {MIN_SECRET_LENGTH} characters")
-    return val
+    try:
+        return require_secret(name, val)
+    except RuntimeError as exc:
+        _fail(str(exc))
+        raise
 
 
 def _validate_env() -> None:
@@ -113,9 +112,9 @@ def _validate_env() -> None:
 
 def _data_paths() -> tuple[str, str, Path]:
     """(data dir, agent db, preload dir), read from the environment at call time."""
-    data_dir = os.environ.get("DATA_DIR", "/data")
-    preload = Path(os.environ.get("PRELOAD_DIR", str(Path(data_dir) / "preload")))
-    return data_dir, str(Path(data_dir) / "agent.db"), preload
+    base = data_dir()
+    preload = Path(os.environ.get("PRELOAD_DIR", str(base / "preload")))
+    return str(base), str(base / "agent.db"), preload
 
 
 def _load_preload(store: LocalStore) -> None:

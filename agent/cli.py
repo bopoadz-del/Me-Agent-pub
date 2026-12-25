@@ -6,15 +6,14 @@ import json
 import os
 import sys
 import time
-from pathlib import Path
 
 from agent.memory import LocalStore
+from common.logging import data_dir
 from common.storage.db import open_db
 
 
 def _db_path() -> str:
-    data_dir = os.environ.get("DATA_DIR", "/data")
-    return str(Path(data_dir) / "agent.db")
+    return str(data_dir() / "agent.db")
 
 
 def cmd_shutdown(grace_period: int) -> int:

@@ -10,7 +10,7 @@ import sqlite3
 from pathlib import Path
 from typing import Any, Optional
 
-from common.logging import OPERATIONAL_CONSTRAINTS
+from common.logging import OPERATIONAL_CONSTRAINTS, data_dir
 from common.models.schemas import require_mission_id
 
 _OPS = {
@@ -47,8 +47,7 @@ def calculator(expression: str) -> float:
 def _allowed_evidence_roots() -> list[Path]:
     """The one directory the reader trusts. Evidence from anywhere else is
     copied in here on intake (``intake_evidence``); this list is never widened."""
-    data_dir = os.environ.get("DATA_DIR", "/data")
-    return [(Path(data_dir) / "evidence").resolve()]
+    return [(data_dir() / "evidence").resolve()]
 
 
 def _intake_dirs() -> list[Path]:

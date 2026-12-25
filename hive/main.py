@@ -15,6 +15,7 @@ from fastapi.responses import JSONResponse
 from pydantic import BaseModel, ValidationError
 
 from common.http_limits import REQUEST_BODY_MAX_BYTES, BodySizeLimit
+from common.logging import data_dir as shared_data_dir
 from common.logging import get_logger, log_event
 from common.models.schemas import AuthProof, BlockDef, HiveMessage
 from common.storage.db import open_db
@@ -45,8 +46,7 @@ def _resolve_db_path(db_path: Optional[str], data_dir: Optional[str]) -> str:
     env_db = os.environ.get("HIVE_DB_PATH")
     if env_db:
         return env_db
-    base = data_dir or os.environ.get("DATA_DIR", "/data")
-    return str(Path(base) / "hive.db")
+    return str((Path(data_dir) if data_dir else shared_data_dir()) / "hive.db")
 
 
 #: Largest command payload /message stores (serialized JSON bytes).

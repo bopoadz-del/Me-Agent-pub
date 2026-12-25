@@ -9,9 +9,9 @@ import logging
 import os
 import sys
 from datetime import datetime, timezone
-from pathlib import Path
 
-from common.logging import get_logger, log_event
+from common.logging import data_dir as shared_data_dir
+from common.logging import get_logger, log_event, require_secret
 from common.storage.db import open_db
 from hive.auth import set_agent_secret
 
@@ -28,16 +28,13 @@ def _logger() -> logging.Logger:
 
 def main() -> int:
     log = _logger()
-    data_dir = Path(os.environ.get("DATA_DIR", "/data"))
+    data_dir = shared_data_dir()
     data_dir.mkdir(parents=True, exist_ok=True)
     agent_id = os.environ.get("BOOTSTRAP_AGENT_ID", "agent-1").strip()
-    secret = os.environ.get("BOOTSTRAP_AGENT_SECRET", "").strip()
-    if not secret or len(secret) < 32:
-        log_event(
-            log,
-            "ERROR",
-            "BOOTSTRAP_AGENT_SECRET must be set and at least 32 characters",
-        )
+    try:
+        secret = require_secret("BOOTSTRAP_AGENT_SECRET", os.environ.get("BOOTSTRAP_AGENT_SECRET", "").strip())
+    except RuntimeError as exc:
+        log_event(log, "ERROR", str(exc))
         return 1
     if secret == os.environ.get("HIVE_JWT_KEY", "").strip():
         log_event(log, "ERROR", "BOOTSTRAP_AGENT_SECRET and HIVE_JWT_KEY must be different keys")

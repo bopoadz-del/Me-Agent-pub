@@ -6,8 +6,8 @@ import os
 import secrets
 import sys
 from datetime import datetime, timezone
-from pathlib import Path
 
+from common.logging import data_dir
 from common.storage.db import open_db
 from hive.auth import admin_epoch, advance_admin_epoch, mint_admin_token, require_jwt_key, set_agent_secret
 from hive.blocks import load_block_files, upsert_blocks
@@ -19,8 +19,7 @@ def _db_path_from_env(explicit: str | None = None) -> str:
     env_db = os.environ.get("HIVE_DB_PATH")
     if env_db:
         return env_db
-    data_dir = os.environ.get("DATA_DIR", "/data")
-    return str(Path(data_dir) / "hive.db")
+    return str(data_dir() / "hive.db")
 
 
 def enroll_agent(

@@ -13,6 +13,7 @@ from typing import Any, Optional
 
 import jwt
 
+from common.logging import require_secret
 from common.models.schemas import AuthChallenge, AuthProof, BlockDef, MemoryDelta, SessionGrant
 
 AUTH_FAIL_DETAIL = "unauthorized"
@@ -52,11 +53,8 @@ class ChallengeRateLimiter:
 
 
 def require_jwt_key(jwt_key: Optional[str]) -> str:
-    if jwt_key is None or not str(jwt_key).strip() or len(str(jwt_key)) < 32:
-        raise RuntimeError(
-            "HIVE_JWT_KEY must be set, non-empty, and at least 32 characters"
-        )
-    return str(jwt_key)
+    checked = require_secret("HIVE_JWT_KEY", jwt_key)
+    return checked
 
 
 def issue_challenge(conn: sqlite3.Connection, agent_id: str) -> AuthChallenge:

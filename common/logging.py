@@ -20,6 +20,7 @@ OPERATIONAL_CONSTRAINTS = {
     # Boots that may put one unfinished mission back on the queue. A mission
     # the agent dies on every time must not hold the queue for ever.
     "max_mission_resumes": 3,
+    "min_secret_length": 32,
     # What one plan step costs, in USD, for the cost gate (a mission whose
     # steps cost more than its max_cost_usd is refused). The agent runs on the
     # owner's own model server, so a step costs nothing unless the owner
@@ -50,14 +51,28 @@ class _JsonFormatter(logging.Formatter):
         return entry.model_dump_json()
 
 
+def data_dir() -> Path:
+    """Where this process keeps its files: DATA_DIR, read at call time."""
+    configured = os.environ.get("DATA_DIR", "").strip()
+    return Path(configured or "/data")
+
+
+def require_secret(name: str, value: Optional[str]) -> str:
+    """``value`` when it is a secret long enough to use; RuntimeError naming
+    ``name`` otherwise. The length is data (min_secret_length)."""
+    floor = int(OPERATIONAL_CONSTRAINTS["min_secret_length"])
+    if value is None or not str(value).strip() or len(str(value)) < floor:
+        raise RuntimeError(f"{name} must be at least {floor} characters (set and non-empty)")
+    return str(value)
+
+
 def get_logger(component: str) -> logging.Logger:
     """Return a logger emitting one JSON LogEntry line per event."""
     logger = logging.getLogger(f"self-agent.{component}")
     if logger.handlers:
         return logger
     logger.setLevel(logging.INFO)
-    data_dir = os.environ.get("DATA_DIR", "/data")
-    log_dir = Path(data_dir) / "logs"
+    log_dir = data_dir() / "logs"
     log_dir.mkdir(parents=True, exist_ok=True)
     rotate_mb = int(os.environ.get("LOG_ROTATE_MB", OPERATIONAL_CONSTRAINTS["log_rotate_mb"]))
     backups = int(os.environ.get("LOG_BACKUPS", OPERATIONAL_CONSTRAINTS["log_backups"]))
