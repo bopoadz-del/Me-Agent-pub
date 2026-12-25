@@ -124,3 +124,43 @@ def test_the_child_no_longer_runs_the_calculator_over_the_evidence():
     source = inspect.getsource(spawner._child_worker)
     assert "calculator" not in source
     assert "_read_evidence(evidence_paths, usage)" in source and "meter=usage" in source
+
+
+# --- the model-call meter -----------------------------------------------------
+
+class _ScriptedModel:
+    """Answers with the next scripted reply and reports the next token count."""
+
+    def __init__(self, replies, tokens):
+        self.replies, self.tokens, self.last_usage = list(replies), list(tokens), None
+
+    def generate(self, prompt, system, format="json"):
+        count = self.tokens.pop(0)
+        self.last_usage = {"model_tokens": count} if count is not None else None
+        return self.replies.pop(0)
+
+
+@pytest.mark.parametrize(
+    "replies, tokens, calls, total",
+    [
+        ([{"result": {"x": 1}, "cite": []}], [7], 1, 7),
+        # A reply that is not an object is asked again: two calls, both counted.
+        (["not an object", {"result": {"x": 2}, "cite": []}], [5, 11], 2, 16),
+        # A model that reports no token count is still one call; no tokens are invented.
+        ([{"result": {"x": 3}, "cite": []}], [None], 1, None),
+    ],
+)
+def test_the_child_counts_each_model_call_and_the_tokens_it_reports(monkeypatch, replies, tokens, calls, total):
+    import os
+    import queue
+
+    monkeypatch.setattr(spawner, "_child_llm", lambda: _ScriptedModel(replies, tokens))
+    block = BlockDef(block_id="probe", name="probe", domain="probe", input_schema={"type": "object"},
+                     output_json_schema={"type": "object"}, system_prompt_template="probe")
+    step = {"step_id": "s1", "block_id": "probe", "depends_on": [], "prompt_scope": "probe",
+            "estimated_cost_usd": 0.0}
+    out: queue.Queue = queue.Queue()
+    spawner._child_worker(block.model_dump(mode="json"), step, [], {}, dict(os.environ), out)
+    reply = out.get_nowait()
+    assert reply["ok"] is True and reply["usage"]["model_calls"] == calls
+    assert reply["usage"].get("model_tokens") == total
