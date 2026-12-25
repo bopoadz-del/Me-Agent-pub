@@ -12,9 +12,10 @@ from typing import Any, Optional
 import jwt
 from fastapi import Depends, FastAPI, Header, HTTPException, Request, WebSocket, WebSocketDisconnect
 from fastapi.responses import JSONResponse
-from pydantic import BaseModel
+from pydantic import BaseModel, ValidationError
 
 from common.http_limits import REQUEST_BODY_MAX_BYTES, BodySizeLimit
+from common.logging import get_logger, log_event
 from common.models.schemas import AuthProof, BlockDef, HiveMessage
 from common.storage.db import open_db
 from hive import auth as hive_auth
@@ -24,6 +25,11 @@ from hive import sync as hive_sync
 
 REPO_ROOT = Path(__file__).resolve().parents[1]
 WS_AUTH_TIMEOUT_SECONDS = 5.0
+#: WebSocket close codes. 4401 means "log in again" to the agent, so it is
+#: sent for an auth failure only; a frame the hive cannot read and a failure
+#: inside the hive each have their own (RFC 6455: 1003, 1011).
+WS_CLOSE_BAD_FRAME = 1003
+WS_CLOSE_SERVER_ERROR = 1011
 
 
 def _read_version() -> str:
@@ -86,6 +92,7 @@ def create_app(
     app.add_middleware(BodySizeLimit, max_bytes=REQUEST_BODY_MAX_BYTES)
     app.state.db = conn
     app.state.jwt_key = key
+    _logger = get_logger("hive.main")
     app.state.db_path = resolved_db
     app.state.rate_limiter = limiter
     app.state.version = version
@@ -284,8 +291,15 @@ def create_app(
                     await _publish(payload)
         except WebSocketDisconnect:
             return
-        except Exception:
-            await websocket.close(code=4401)
+        except (json.JSONDecodeError, ValidationError) as exc:
+            # A frame the agent sent that is not a message: its fault, and not
+            # an auth failure, so it must not be told to log in again.
+            log_event(_logger, "WARNING", f"sync session {agent_id}: unreadable frame: {exc}")
+            await websocket.close(code=WS_CLOSE_BAD_FRAME)
+            return
+        except Exception as exc:  # noqa: BLE001 - the session ends; the hive stays up
+            log_event(_logger, "ERROR", f"sync session {agent_id} failed in the hive: {exc!r}")
+            await websocket.close(code=WS_CLOSE_SERVER_ERROR)
             return
         finally:
             # The session is over: the agent no longer holds the single-agent lock.
