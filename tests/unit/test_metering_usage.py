@@ -224,7 +224,9 @@ class _Orchestrator:
     def resolve(self, profile):
         if self._raises:
             raise RuntimeError("planner crashed")
-        return profile
+        from common.models.schemas import ExecutionPlan
+
+        return ExecutionPlan(mission_id=profile.mission_id, steps=[])
 
     def execute(self, plan):
         return self._result

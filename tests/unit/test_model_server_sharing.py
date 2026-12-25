@@ -18,7 +18,7 @@ import time
 import httpx
 
 from agent.model_server import WAITING, ModelServerGate
-from common.models.schemas import ExecutionResult, MissionProfile
+from common.models.schemas import ExecutionPlan, ExecutionResult, MissionProfile
 
 MODEL = "ours:3b"
 
@@ -71,7 +71,7 @@ class _Orchestrator:
         self.store = None
 
     def resolve(self, profile):
-        return profile
+        return ExecutionPlan(mission_id=profile.mission_id, steps=[])
 
     def execute(self, plan):
         self.ran.append(plan.mission_id)
