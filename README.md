@@ -128,6 +128,12 @@ for a worker) or `"running"` (with the latest `checkpoint`). `result` holds
 the outcome `status` (`success`, `partial` or `failure`), each step's output,
 the `citations` (the exact evidence lines used) and a `confidence`.
 
+A mission the agent has accepted survives a restart. If the agent stops while
+missions are queued or running, the next start puts them back on the queue in
+the order they were accepted; a mission that was part-way through continues
+from its first unfinished step (the result then carries `resumed_from`) and
+does not run its finished steps again.
+
 `domain_hint` names the kit to use. Leave it out and the agent chooses among every kit's blocks by the
 words of the task.
 

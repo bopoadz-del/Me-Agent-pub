@@ -41,6 +41,8 @@ def _ensure_agent_tables(conn: sqlite3.Connection) -> None:
     columns = {row[1] for row in conn.execute("PRAGMA table_info(missions)")}
     if "result_json" not in columns:
         conn.execute("ALTER TABLE missions ADD COLUMN result_json TEXT")
+    if "resumes" not in columns:
+        conn.execute("ALTER TABLE missions ADD COLUMN resumes INTEGER NOT NULL DEFAULT 0")
     conn.commit()
 
 
@@ -92,20 +94,65 @@ class LocalStore:
         return [BlockDef.model_validate(json.loads(r["def_json"])) for r in rows]
 
     def save_mission_state(self, state: MissionState) -> None:
+        # An upsert, not a replace: the stored profile and the row's place in
+        # acceptance order (its rowid) outlive every state change.
         self.conn.execute(
             """
-            INSERT OR REPLACE INTO missions(mission_id, status, checkpoint, resumed_from, profile_json)
-            VALUES (?, ?, ?, ?, COALESCE((SELECT profile_json FROM missions WHERE mission_id = ?), '{}'))
+            INSERT INTO missions(mission_id, status, checkpoint, resumed_from, profile_json)
+            VALUES (?, ?, ?, ?, '{}')
+            ON CONFLICT(mission_id) DO UPDATE SET
+                status = excluded.status,
+                checkpoint = excluded.checkpoint,
+                resumed_from = excluded.resumed_from
             """,
-            (
-                state.mission_id,
-                state.status,
-                json.dumps(state.checkpoint),
-                state.resumed_from,
-                state.mission_id,
-            ),
+            (state.mission_id, state.status, json.dumps(state.checkpoint), state.resumed_from),
         )
         self.conn.commit()
+
+    def save_mission_profile(self, profile: Any) -> None:
+        """Store an accepted mission's profile, as queued, so a restart can
+        rebuild its plan (spec Section 7 step 5). The profile is the one that
+        left intake: its evidence paths are the mission's own copies."""
+        self.conn.execute(
+            """
+            INSERT INTO missions(mission_id, status, checkpoint, resumed_from, profile_json)
+            VALUES (?, 'queued', '{}', NULL, ?)
+            ON CONFLICT(mission_id) DO UPDATE SET profile_json = excluded.profile_json
+            """,
+            (profile.mission_id, json.dumps(profile.model_dump(mode="json"))),
+        )
+        self.conn.commit()
+
+    def unfinished_missions(self) -> list[tuple[MissionState, Optional[dict[str, Any]]]]:
+        """Every mission with no stored result that was accepted and not
+        finished, in acceptance order, with its stored profile (None when the
+        row holds none). A mission is unfinished while it is queued, running or
+        paused; one that reached a terminal status without its result being
+        stored is unfinished too, when its profile is there to rebuild it."""
+        rows = self.conn.execute(
+            "SELECT mission_id, status, checkpoint, resumed_from, profile_json FROM missions "
+            "WHERE result_json IS NULL ORDER BY rowid"
+        ).fetchall()
+        out: list[tuple[MissionState, Optional[dict[str, Any]]]] = []
+        for row in rows:
+            profile = json.loads(row["profile_json"] or "{}") or None
+            if row["status"] not in ("queued", "running", "paused") and profile is None:
+                continue
+            state = MissionState(
+                mission_id=row["mission_id"],
+                status=row["status"],
+                checkpoint=json.loads(row["checkpoint"] or "{}"),
+                resumed_from=row["resumed_from"],
+            )
+            out.append((state, profile))
+        return out
+
+    def count_resume(self, mission_id: str) -> int:
+        """Record one more boot that found this mission unfinished; the total."""
+        self.conn.execute("UPDATE missions SET resumes = resumes + 1 WHERE mission_id = ?", (mission_id,))
+        self.conn.commit()
+        row = self.conn.execute("SELECT resumes FROM missions WHERE mission_id = ?", (mission_id,)).fetchone()
+        return int(row["resumes"]) if row is not None else 0
 
     def save_mission_result(self, result: Any) -> None:
         """Persist the terminal ExecutionResult so the agent API can report it.

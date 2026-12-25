@@ -22,6 +22,19 @@ def _mission_queue_max_depth() -> int:
     return int(OPERATIONAL_CONSTRAINTS["mission_queue_max_depth"])
 
 
+def _agent_failure(mission_id: str, step: str, reason: str) -> ExecutionResult:
+    """A mission the agent itself could not carry through: a failure whose
+    cause is the agent, never the caller's input."""
+    failed = StepOutput(
+        step_id=step,
+        block_id=step,
+        output={"reason": reason, "cause": "agent"},
+        validation_status="failed",
+        execution_time_ms=0,
+    )
+    return ExecutionResult(mission_id=mission_id, status="failure", outputs=[failed], citations=[], confidence=0.0)
+
+
 class CommsLink:
     def __init__(
         self,
@@ -37,6 +50,8 @@ class CommsLink:
         self.model_gate = model_gate
         self._poll_seconds = poll_seconds
         self._waiting: dict[str, str] = {}
+        # Mission id -> the checkpoint a recovered mission resumes from.
+        self._resume: dict[str, dict[str, Any]] = {}
         self._max_depth = _mission_queue_max_depth()
         # Manual capacity check — refuse rather than silently drop (deque maxlen).
         self.queue: deque[MissionProfile] = deque()
@@ -59,8 +74,29 @@ class CommsLink:
         with self._lock:
             if len(self.queue) >= self._max_depth:
                 return False
+            # Stored before it is queued: an accepted mission outlives a restart.
+            saver = getattr(getattr(self.orchestrator, "store", None), "save_mission_profile", None)
+            if saver is not None:
+                saver(profile)
             self.queue.append(profile)
             return True
+
+    def requeue(self, profile: MissionProfile, checkpoint: dict[str, Any], notify: bool = False) -> None:
+        """Queue again a mission accepted before a restart. It was admitted
+        then, so the depth limit does not turn it away; it resumes from its
+        checkpoint. ``notify`` tells the hive (spec Section 7 step 5)."""
+        with self._lock:
+            self._resume[profile.mission_id] = dict(checkpoint)
+            self.queue.append(profile)
+        if notify:
+            self._publish(
+                {"msg_type": "command", "payload": {"action": "resume", "mission_id": profile.mission_id}}
+            )
+
+    def abandon(self, mission_id: str, reason: str) -> None:
+        """End, as the agent's own failure, a mission that cannot be resumed."""
+        now = datetime.now(timezone.utc).isoformat()
+        self._finish(mission_id, now, now, _agent_failure(mission_id, "recovery", reason))
 
     def waiting_reason(self, mission_id: str) -> Optional[str]:
         """Why a queued mission has not started yet, while it waits."""
@@ -125,8 +161,6 @@ class CommsLink:
         elif action == "status":
             status = {"queue_depth": self.queue_depth()}
             self._publish({"msg_type": "ack", "payload": status})
-        elif action == "resume":
-            _logger.info(f"resume notification: {payload}")
 
     def _process_loop(self) -> None:
         while not self._stop.is_set():
@@ -146,30 +180,23 @@ class CommsLink:
         its usage row if it was borrowed. A mission the agent itself crashes on
         ends as a failure, not as a dead worker."""
         started = datetime.now(timezone.utc).isoformat()
+        with self._lock:
+            checkpoint = self._resume.pop(profile.mission_id, None)
         try:
             plan = self.orchestrator.resolve(profile)
-            result = self.orchestrator.execute(plan)
+            if checkpoint is None:
+                result = self.orchestrator.execute(plan)
+            else:
+                result = self.orchestrator.execute(plan, completed=checkpoint)
         except Exception as exc:  # noqa: BLE001 - the worker must outlive one mission
             _logger.error(f"mission {profile.mission_id} failed in the agent: {exc}")
-            result = ExecutionResult(
-                mission_id=profile.mission_id,
-                status="failure",
-                outputs=[
-                    StepOutput(
-                        step_id="worker",
-                        block_id="worker",
-                        output={"reason": f"the agent failed: {exc}", "cause": "agent"},
-                        validation_status="failed",
-                        execution_time_ms=0,
-                    )
-                ],
-                citations=[],
-                confidence=0.0,
-            )
-        ended = datetime.now(timezone.utc).isoformat()
+            result = _agent_failure(profile.mission_id, "worker", f"the agent failed: {exc}")
+        self._finish(profile.mission_id, started, datetime.now(timezone.utc).isoformat(), result)
+
+    def _finish(self, mission_id: str, started: str, ended: str, result: ExecutionResult) -> None:
         self._persist_result(result)
         self._emit_block_update(result)
-        self._record_usage(profile.mission_id, started, ended, result)
+        self._record_usage(mission_id, started, ended, result)
 
     def _record_usage(self, mission_id: str, started: str, ended: str, result: ExecutionResult) -> None:
         conn = getattr(getattr(self.orchestrator, "store", None), "conn", None)

@@ -507,24 +507,26 @@ def _create_api(runtime: dict[str, Any]) -> FastAPI:
         store = runtime["store"]
         if grant is not None and lending.mission_grant(store.conn, mission_id) != grant.grant_id:
             raise HTTPException(status_code=404, detail="not found")
+        comms = runtime["comms"]
+        if comms.is_queued(mission_id):
+            queued: dict[str, Any] = {"mission_id": mission_id, "status": "queued"}
+            reason = comms.waiting_reason(mission_id)
+            if reason:
+                queued["waiting"] = reason
+            return queued
         row = store.conn.execute(
-            "SELECT status, checkpoint FROM missions WHERE mission_id = ?",
+            "SELECT status, checkpoint, resumed_from FROM missions WHERE mission_id = ?",
             (mission_id,),
         ).fetchone()
         if row is None:
-            comms = runtime["comms"]
-            if comms.is_queued(mission_id):
-                queued: dict[str, Any] = {"mission_id": mission_id, "status": "queued"}
-                reason = comms.waiting_reason(mission_id)
-                if reason:
-                    queued["waiting"] = reason
-                return queued
             raise HTTPException(status_code=404, detail="not found")
         body: dict[str, Any] = {
             "mission_id": mission_id,
             "status": row["status"],
             "checkpoint": json.loads(row["checkpoint"] or "{}"),
         }
+        if row["resumed_from"]:
+            body["resumed_from"] = row["resumed_from"]
         # Terminal ExecutionResult once the worker has finished: this is what carries
         # citations and confidence (spec Section 11.4 step 7). Absent while running.
         result = store.get_mission_result(mission_id)
@@ -535,13 +537,28 @@ def _create_api(runtime: dict[str, Any]) -> FastAPI:
     return app
 
 
-def _resume_running_missions(runtime: dict[str, Any], online: bool) -> None:
+def _recover_missions(runtime: dict[str, Any], online: bool) -> None:
+    """Spec Section 7 step 5: every mission accepted and not finished before
+    this boot goes back on the queue, in the order it was accepted, and resumes
+    from its checkpoint. One whose profile was never stored cannot be rebuilt
+    and ends as the agent's failure, and so does one found unfinished on more
+    boots than max_mission_resumes allows."""
     store: LocalStore = runtime["store"]
-    for state in store.running_missions():
-        state.resumed_from = state.mission_id
-        store.save_mission_state(state)
-        if online and runtime.get("sync_engine") is not None:
-            runtime["comms"].handle_command({"action": "resume", "mission_id": state.mission_id})
+    comms: CommsLink = runtime["comms"]
+    for state, profile in store.unfinished_missions():
+        if profile is None:
+            comms.abandon(state.mission_id, "the agent restarted and holds no profile to resume this mission from")
+            continue
+        limit = int(OPERATIONAL_CONSTRAINTS["max_mission_resumes"])
+        if store.count_resume(state.mission_id) > limit:
+            comms.abandon(state.mission_id, f"the agent restarted {limit} times without finishing this mission")
+            continue
+        comms.requeue(
+            MissionProfile.model_validate(profile),
+            state.checkpoint,
+            notify=online and runtime.get("sync_engine") is not None,
+        )
+        _logger.info(f"mission {state.mission_id} recovered ({state.status}) and queued to resume")
 
 
 def boot(*, serve: bool = True) -> dict[str, Any]:
@@ -577,8 +594,8 @@ def boot(*, serve: bool = True) -> dict[str, Any]:
     _RUNTIME.update(runtime)
     if runtime["sync_engine"] is not None:
         runtime["sync_engine"].start()
+    _recover_missions(runtime, online=not airgap)
     runtime["comms"].start()
-    _resume_running_missions(runtime, online=not airgap)
     result = {"airgap": airgap, "hive_connected": hive_connected}
     if not serve:
         return result

@@ -17,6 +17,9 @@ OPERATIONAL_CONSTRAINTS = {
     "max_subagent_processes": 8,
     "subagent_default_timeout_sec": 60,
     "mission_queue_max_depth": 100,
+    # Boots that may put one unfinished mission back on the queue. A mission
+    # the agent dies on every time must not hold the queue for ever.
+    "max_mission_resumes": 3,
     **INPUT_BOUNDS,
 }
 

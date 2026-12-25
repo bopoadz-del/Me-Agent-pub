@@ -175,7 +175,11 @@ class HeadlessOrchestrator:
             return ExecutionPlan(mission_id=profile.mission_id, steps=[refusal])
         return ExecutionPlan(mission_id=profile.mission_id, steps=steps)
 
-    def execute(self, plan: ExecutionPlan) -> ExecutionResult:
+    def execute(self, plan: ExecutionPlan, completed: Optional[dict[str, Any]] = None) -> ExecutionResult:
+        """Run the plan. ``completed`` is the checkpoint of an earlier run of
+        the same mission (step id -> StepOutput dump): a step whose block
+        passed there is not run again, and the mission resumes from the first
+        step that did not (spec Section 7 step 5)."""
         if not plan.steps:
             return ExecutionResult(
                 mission_id=plan.mission_id,
@@ -216,6 +220,16 @@ class HeadlessOrchestrator:
         evidence_paths = self._evidence_paths(plan)
         done: dict[str, dict[str, Any]] = {}
         state = MissionState(mission_id=plan.mission_id, status="running")
+        carried = _carried_over(plan, completed)
+        if completed is not None:
+            state.checkpoint = {out.step_id: out.model_dump(mode="json") for out in carried.values()}
+            state.resumed_from = next(
+                (s.step_id for s in plan.steps if s.block_id not in carried), plan.steps[-1].step_id
+            )
+            _logger.info(
+                f"mission {plan.mission_id} resumed from step {state.resumed_from}: "
+                f"{len(carried)} of {len(plan.steps)} steps carried over"
+            )
         if self.store is not None:
             self.store.save_mission_state(state)
         for step in plan.steps:
@@ -259,9 +273,11 @@ class HeadlessOrchestrator:
             upstream = {
                 dep: done[dep] for dep in block.dependencies if dep in done
             }
-            out = self.spawner.run_block(step, upstream, evidence_paths)
+            out = carried.get(step.block_id)
+            if out is None:
+                out = self.spawner.run_block(step, upstream, evidence_paths)
+                self._checkpoint(plan.mission_id, out)
             outputs.append(out)
-            self._checkpoint(plan.mission_id, out)
             # Rule 9 / V1.1: confidence is orchestrator-assigned from validation,
             # never echoed from LLM top-level or citation confidence floats.
             step_conf = 1.0 if out.validation_status == "passed" else 0.0
@@ -328,6 +344,23 @@ class HeadlessOrchestrator:
         if self.store is None:
             return
         self.store.checkpoint(mission_id, step_output)
+
+
+def _carried_over(plan: ExecutionPlan, completed: Optional[dict[str, Any]]) -> dict[str, StepOutput]:
+    """Block id -> the output it passed with in an earlier run, under the
+    step id it has in this plan. Carrying stops at the first step that has no
+    passed output: a later step ran on that one's result and is run again."""
+    passed: dict[str, dict[str, Any]] = {}
+    for dump in (completed or {}).values():
+        if isinstance(dump, dict) and dump.get("validation_status") == "passed":
+            passed[str(dump.get("block_id"))] = dump
+    carried: dict[str, StepOutput] = {}
+    for step in plan.steps:
+        dump = passed.get(step.block_id)
+        if dump is None:
+            break
+        carried[step.block_id] = StepOutput.model_validate({**dump, "step_id": step.step_id})
+    return carried
 
 
 def _wrap_registry(raw: Any) -> BlockRegistry:
